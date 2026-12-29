@@ -38,10 +38,11 @@ async function run() {
         'posts/two': { circle:'music', authorId:'lee', authorName:'Alex Lee', timestamp:now, body:'The new track is ready for a listen.' },
         'posts/hidden': { circle:'family', body:'Outside your circles', timestamp:now },
         'events/one': { circle:'trip', title:'Weekend in Kyoto', location:'Kyoto', date:new Date(Date.now()+86400000), rsvpCount:0 },
+        'events/past': { circle:'trip', title:'Planning call', location:'Online', date:new Date(Date.now()-86400000), rsvpCount:0, createdBy:'lee' },
         'briefings/one': { date:'Tuesday', circle:'trip', sections:{global:[{headline:'Travel news'}]}, publishedAt:now, markets:{} },
         'briefings/one/reactions/maya': {stories:{}},
         'briefings/hidden': { circle:'family', publishedAt:now },
-        'notifications/one': {recipientId:'maya', message:'New comment', read:false, createdAt:now}
+        'notifications/one': {recipientId:'maya', message:'New comment', read:false, createdAt:now, link:{page:'events',params:{circle:'trip',eventId:'past'}}}
       };
       await Promise.all(Object.entries(data).map(([key, value]) => db.doc(key).set(value)));
     });
@@ -173,6 +174,35 @@ async function browserCheck(env) {
     await click('[data-tab="events"]');
     await find('[data-rsvp]').first().waitFor();
     assert.equal(await find('#inlineEvCircle').inputValue(),'trip');
+    const saved = async () => {
+      let data;
+      await env.withSecurityRulesDisabled(async c => { data = (await c.firestore().doc('events/one').get()).data(); });
+      return data;
+    };
+    const before = await saved();
+    await click('[data-edit-event="one"]');
+    assert.equal(await find('#editEvTitle').inputValue(),'Weekend in Kyoto');
+    await find('#editEvTitle').fill('Discard me');
+    await click('#editEvCancel');
+    await find('.event-title').getByText('Weekend in Kyoto').waitFor();
+    await click('[data-edit-event="one"]');
+    await find('#editEvLocation').fill('');
+    await click('#editEvSave');
+    await find('.toast').getByText('Location is required.').waitFor();
+    await find('#editEvLocation').fill('Osaka "Umeda"');
+    await capture('edit-event');
+    await click('#editEvSave');
+    await find('.event-card').getByText('Osaka "Umeda"').waitFor();
+    let after = await saved();
+    assert.equal(after.updatedBy,'maya');
+    assert.equal(after.date.toMillis(),before.date.toMillis()); // untouched time stays exact
+    await click('[data-edit-event="one"]');
+    await find('#editEvTime').selectOption('09:30');
+    await click('#editEvSave');
+    await find('.event-card').getByText(/9:30/).waitFor();
+    after = await saved();
+    assert.equal(after.date.toDate().getHours()*60 + after.date.toDate().getMinutes(),570);
+    assert.equal(after.title,'Weekend in Kyoto');
     await click('[data-tab="briefings"]');
     await find('.briefing-card').waitFor();
     await click('[data-tab="circles"]');
@@ -194,7 +224,29 @@ async function browserCheck(env) {
     page.once('dialog', d => d.dismiss());
     await click('#composeSubmit');
     assert.equal(await find('#composeBody').inputValue(),'Cancel a broad share');
+    // Alerts open their own item, from the list and from a tapped push.
+    await click('.sidebar-library [data-page="notifications"]');
+    await click('[data-open-notif="one"]');
+    await find('[data-event-card="past"]').waitFor();
+    assert.ok(page.url().includes('eventId=past'));
+    const tapPush = (target, params) => page.evaluate(data => navigator.serviceWorker.dispatchEvent(
+      new MessageEvent('message', {data})), {type:'OPEN_PAGE', page:target, params});
+    await tapPush('feed', {circle:'music', postId:'two'});
+    await find('[data-post-id="two"].post-card-target').waitFor();
+    assert.ok(!page.url().includes('eventId'));
+    await tapPush('events', {circle:'trip', eventId:'deleted'});
+    await find('.toast').getByText('That event is no longer available.').waitFor();
+    await page.goto(url + '?page=events&circle=trip&eventId=past');
+    await find('[data-event-card="past"]').waitFor();
     await page.setViewportSize({width:375,height:812});
+    await click('.mobile-nav [data-page="events"]');
+    await find('[data-edit-event="one"]').waitFor();
+    await checkWidth();
+    await click('[data-edit-event="one"]');
+    await click('#editEvDateTrigger');
+    await checkWidth();
+    await capture('edit-mobile');
+    await click('#editEvCancel');
     await click('.mobile-nav [data-page="home"]');
     await find('#homePosts .home-row').first().waitFor();
     await click('#mobileThemeToggle');

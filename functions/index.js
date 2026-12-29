@@ -3,6 +3,7 @@
 const {
   onDocumentCreated,
   onDocumentDeleted,
+  onDocumentUpdated,
   onDocumentWritten,
 } = require("firebase-functions/v2/firestore");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
@@ -13,6 +14,8 @@ const {getMessaging} = require("firebase-admin/messaging");
 const {getStorage} = require("firebase-admin/storage");
 const {buildDigest, seesCircle} = require("./digest");
 const {buildProjectInviteEmail} = require("./emails");
+const {announcePost, announceEvent, announceEventChange} =
+  require("./alerts");
 
 initializeApp();
 
@@ -481,6 +484,51 @@ exports.announceBriefing = onDocumentCreated(
         briefingId: event.params.briefingId,
         recipients: recipients,
       });
+    },
+);
+
+// New posts and events alert everyone else who can see the circle, and
+// moving an event alerts the people going (see alerts.js).
+exports.announcePost = onDocumentCreated(
+    {
+      document: "posts/{postId}",
+      region: "asia-southeast1",
+    },
+    async (event) => {
+      if (!event.data) return;
+      const postId = event.params.postId;
+      const alerted = await announcePost(db, postId, event.data.data());
+      logger.info("Post announced", {postId: postId, alerted: alerted});
+    },
+);
+
+exports.announceEvent = onDocumentCreated(
+    {
+      document: "events/{eventId}",
+      region: "asia-southeast1",
+    },
+    async (event) => {
+      if (!event.data) return;
+      const eventId = event.params.eventId;
+      const alerted = await announceEvent(db, eventId, event.data.data());
+      logger.info("Event announced", {eventId: eventId, alerted: alerted});
+    },
+);
+
+exports.announceEventChange = onDocumentUpdated(
+    {
+      document: "events/{eventId}",
+      region: "asia-southeast1",
+    },
+    async (event) => {
+      if (!event.data) return;
+      const eventId = event.params.eventId;
+      const alerted = await announceEventChange(db, eventId,
+          event.data.before.data(), event.data.after.data(), event.id);
+      if (alerted > 0) {
+        logger.info("Event change announced",
+            {eventId: eventId, alerted: alerted});
+      }
     },
 );
 

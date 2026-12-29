@@ -47,6 +47,23 @@ New feed photos use `post-images/{uid}/{circle}/{file}`. Storage access checks d
 not revoke existing Firebase download URLs. Anyone given such a URL may still
 use it. Drive links retain the file owner's permissions.
 
+## Circle alerts and event editing (v175)
+
+New posts and events alert everyone else who can see the circle. Changing an
+event's time or place alerts the people going and whoever added it. Members can
+add events to any circle they're in, including the original three. Events for All
+members stay with admins. Whoever added an event, the circle's owner and admins
+can edit it.
+
+`sw.js` shows pushes and opens the item they're about. `firebase-messaging-sw.js`
+is no longer used.
+
+Release in this order, because the new app relies on the new rules:
+
+1. Publish the Firestore rules.
+2. Deploy the `announcePost`, `announceEvent` and `announceEventChange` functions.
+3. Push the static app.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.
@@ -59,7 +76,12 @@ command in another.
 ```sh
 firebase emulators:start --project demo-enclave --only firestore,storage --config firebase.test.json
 node tests/circles.cjs --browser
+node tests/alerts.cjs
+node tests/push.cjs
 ```
+
+The three can run at the same time. `push.cjs` needs Playwright and Chrome but no
+emulator.
 
 Omit `--browser` for the rules, digest and invitation checks alone. Browser checks
 use local SDK files, a simulated signed-in account and real emulator rules. They

@@ -4,6 +4,7 @@ import {
   getDoc,
   collection,
   addDoc,
+  updateDoc,
   deleteDoc,
   getDocs,
   serverTimestamp,
@@ -37,25 +38,30 @@ var eventsCircleFilter = 'all';
 var eventsSearch = '';
 var eventsSearchTimer = null;
 
+const formatTimeValue = function(date) {
+  return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+};
+
 const renderTimeOptions = function(selectedValue) {
-  var options = [];
+  var values = [];
 
   for (var hour = 0; hour < 24; hour++) {
     for (var minute = 0; minute < 60; minute += 30) {
-      var hh = String(hour).padStart(2, '0');
-      var mm = String(minute).padStart(2, '0');
-      var value = hh + ':' + mm;
-      var labelDate = new Date(2000, 0, 1, hour, minute);
-      var label = labelDate.toLocaleTimeString([], {
-        hour: 'numeric',
-        minute: '2-digit'
-      });
-      var selected = value === selectedValue ? ' selected' : '';
-      options.push('<option value="' + value + '"' + selected + '>' + escapeHTML(label) + '</option>');
+      values.push(formatTimeValue(new Date(2000, 0, 1, hour, minute)));
     }
   }
+  // An event added in another time zone can fall between the half hours.
+  if (values.indexOf(selectedValue) === -1) values.push(selectedValue);
 
-  return options.join('');
+  return values.sort().map(function(value) {
+    var parts = value.split(':');
+    var label = new Date(2000, 0, 1, Number(parts[0]), Number(parts[1])).toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+    return '<option value="' + value + '"' + (value === selectedValue ? ' selected' : '') + '>' +
+      escapeHTML(label) + '</option>';
+  }).join('');
 };
 
 const calendarPickerState = {
@@ -348,7 +354,7 @@ export const loadPanelEvents = function() {
 };
 
 // ─── Events: init ────────────────────────────────────────────────────────────
-export const initEventsPage = function(eventId) {
+export const initEventsPage = function() {
   eventsView = 'upcoming';
   eventsCircleFilter = state.activeCircle || 'all';
   eventsState.upcoming = [];
@@ -379,17 +385,31 @@ export const initEventsPage = function(eventId) {
         return;
       }
 
+      var editBtn = e.target.closest('[data-edit-event]');
+      if (editBtn) {
+        openEventEditor(editBtn.dataset.editEvent);
+        return;
+      }
+
       var btn = e.target.closest('[data-ics]');
       if (!btn) return;
       e.stopPropagation();
-      var eventId = btn.dataset.ics;
-      var allEvents = (eventsState.upcoming || []).concat(eventsState.past || []);
-      var ev = allEvents.find(function(item) { return item.id === eventId; });
+      var ev = findEvent(btn.dataset.ics);
       if (ev) { generateIcs(ev); }
     });
   }
 
-  loadEvents(eventId);
+  loadEvents(eventsState.targetEventId);
+};
+
+const findEvent = function(eventId) {
+  return eventsState.upcoming.concat(eventsState.past).find(function(item) { return item.id === eventId; });
+};
+
+const findEventCard = function(eventId) {
+  return Array.from(document.querySelectorAll('[data-event-card]')).find(function(card) {
+    return card.dataset.eventCard === eventId;
+  });
 };
 
 const syncEventViewUI = function() {
@@ -477,12 +497,19 @@ const loadEvents = function(eventId) {
     past.reverse();
     eventsState.upcoming = upcoming;
     eventsState.past = past;
+    // Opened from an alert or a link, which can outlive the event itself.
+    if (eventId && past.some(function(ev) { return ev.id === eventId; })) {
+      eventsView = 'past';
+      syncEventViewUI();
+    }
     renderEventsList();
     if (eventId) {
-      const button = Array.from(list.querySelectorAll('[data-rsvp]')).find(b => b.dataset.rsvp === eventId);
-      if (button) {
-        button.closest('.event-card').scrollIntoView({block:'center'});
-        button.focus({ preventScroll: true });
+      const card = findEventCard(eventId);
+      if (card) {
+        card.scrollIntoView({block:'center'});
+        card.querySelector('button').focus({ preventScroll: true });
+      } else {
+        showToast('That event is no longer available.', 'error');
       }
     }
   }).catch(function(err) {
@@ -774,19 +801,20 @@ const renderEventCard = function(ev, opts) {
         '<span>Add to calendar</span>' +
       '</button>'
     : '';
-  var deleteBtn = ev.id && canDeleteEvent(ev)
-    ? '<button class="btn btn-ghost event-delete-btn" data-delete-event="' + escapeAttr(ev.id) + '">Delete</button>'
+  var manageBtns = ev.id && canManageEvent(ev)
+    ? '<button class="btn btn-ghost" data-edit-event="' + escapeAttr(ev.id) + '">Edit</button>' +
+      '<button class="btn btn-ghost event-delete-btn" data-delete-event="' + escapeAttr(ev.id) + '">Delete</button>'
     : '';
   var actionsHtml = opts.isPast
     ? '<div class="event-actions event-actions-static">' +
         '<span class="text-muted">RSVP closed</span>' +
         icsBtn +
-        deleteBtn +
+        manageBtns +
       '</div>'
     : '<div class="event-actions">' +
         '<button class="btn btn-primary" data-rsvp="' + escapeAttr(ev.id) + '">' + rsvpButtonLabel(rsvpCount, false) + '</button>' +
         icsBtn +
-        deleteBtn +
+        manageBtns +
       '</div>';
   var attendeesHtml = !opts.isPast
     ? '<div class="event-attendees" data-event-attendees="' + escapeAttr(ev.id) + '" data-attendee-count="' + rsvpCount + '" aria-live="polite">' +
@@ -795,7 +823,7 @@ const renderEventCard = function(ev, opts) {
     : '';
 
   return '' +
-    '<div class="event-card' + (opts.isPast ? ' event-card-past' : '') + '">' +
+    '<div class="event-card' + (opts.isPast ? ' event-card-past' : '') + '" data-event-card="' + escapeAttr(ev.id) + '">' +
       '<div class="event-card-body">' +
         '<div class="event-date-block' + (opts.isPast ? ' event-date-block-past' : '') + '">' +
           '<div class="event-date-month">' + escapeHTML(dateBlock.month) + '</div>' +
@@ -887,8 +915,7 @@ const handleRsvp = function(eventId, btn) {
 
     // Notify event creator on RSVP (not un-RSVP)
     if (result.isRsvped) {
-      var allEvents = (eventsState.upcoming || []).concat(eventsState.past || []);
-      var evt = allEvents.find(function(e) { return e.id === eventId; });
+      var evt = findEvent(eventId);
       if (evt && evt.createdBy && evt.createdBy !== state.user.uid) {
         var actor = state.user.displayName || state.user.email || 'Member';
         writeNotification(evt.createdBy, 'event-rsvp', actor + ' RSVPed to your event', { page: 'events', params: {circle: evt.circle, eventId: eventId} });
@@ -901,14 +928,15 @@ const handleRsvp = function(eventId, btn) {
   });
 };
 
-// Admins add events anywhere; members add them to the circles members
-// started that they're in. The Firestore rules enforce the same split.
+// Members add events to any circle they're in; only admins add them for All
+// members. The Firestore rules enforce the same split.
 const canCreateEvents = function() {
   const ids = eventCircleIds(state);
   return !!state.user && (state.activeCircle ? ids.includes(state.activeCircle) : ids.length > 0);
 };
 
-const canDeleteEvent = function(ev) {
+// Who can edit or delete an event. The rules check the same thing.
+const canManageEvent = function(ev) {
   return !!state.user && (
     state.isAdmin ||
     ev.createdBy === state.user.uid ||
@@ -928,9 +956,8 @@ const renderEventCircleOptions = function() {
 };
 
 const handleDeleteEvent = function(eventId, btn) {
-  var allEvents = (eventsState.upcoming || []).concat(eventsState.past || []);
-  var ev = allEvents.find(function(item) { return item.id === eventId; });
-  if (!ev || !canDeleteEvent(ev)) return;
+  var ev = findEvent(eventId);
+  if (!ev || !canManageEvent(ev)) return;
 
   showConfirmModal('Delete event',
     'Delete "' + (ev.title || 'this event') + '"? It will be removed for everyone.',
@@ -947,6 +974,151 @@ const handleDeleteEvent = function(eventId, btn) {
       showToast('Couldn\'t delete the event. Try again shortly.', 'error');
       if (btn) btn.disabled = false;
     });
+  });
+};
+
+// ─── Events: form shared by create and edit ──────────────────────────────────
+// Field ids are the prefix plus Title, Date, Time, Location and Desc.
+// circleHtml goes between Location and Description.
+const renderEventFields = function(prefix, values, circleHtml) {
+  return '' +
+    '<div class="profile-section">' +
+      '<label class="profile-section-title" for="' + prefix + 'Title">Title</label>' +
+      '<input type="text" id="' + prefix + 'Title" class="edit-input" maxlength="80" placeholder="e.g. Poker Night" value="' + escapeAttr(values.title) + '" />' +
+    '</div>' +
+    '<div class="profile-section event-date-row">' +
+      '<div class="event-date-row-cell">' +
+        renderDatePickerField(prefix + 'Date', 'Date', values.date) +
+      '</div>' +
+      '<div class="event-date-row-cell">' +
+        '<label class="profile-section-title" for="' + prefix + 'Time">Time</label>' +
+        '<select id="' + prefix + 'Time" class="edit-input">' + renderTimeOptions(values.time) + '</select>' +
+      '</div>' +
+    '</div>' +
+    '<div class="profile-section">' +
+      '<label class="profile-section-title" for="' + prefix + 'Location">Location</label>' +
+      '<input type="text" id="' + prefix + 'Location" class="edit-input" maxlength="120" placeholder="e.g. Bob\'s place" value="' + escapeAttr(values.location) + '" />' +
+    '</div>' +
+    circleHtml +
+    '<div class="profile-section">' +
+      '<label class="profile-section-title" for="' + prefix + 'Desc">Description</label>' +
+      '<textarea id="' + prefix + 'Desc" class="edit-input edit-textarea" rows="3" maxlength="400" placeholder="Optional details...">' + escapeHTML(values.description) + '</textarea>' +
+    '</div>';
+};
+
+// Reads those fields back. Says what's missing and returns null if the
+// event can't be saved yet.
+const readEventFields = function(prefix) {
+  var valueOf = function(name) { return document.getElementById(prefix + name).value.trim(); };
+  var values = {
+    title:       valueOf('Title'),
+    date:        valueOf('Date'),
+    time:        valueOf('Time'),
+    location:    valueOf('Location'),
+    description: valueOf('Desc')
+  };
+  values.startsAt = new Date(values.date + 'T' + values.time);
+
+  var problem = !values.title ? 'Title is required.'
+    : !values.date ? 'Date is required.'
+    : !values.time ? 'Time is required.'
+    : !values.location ? 'Location is required.'
+    : isNaN(values.startsAt.getTime()) ? 'Invalid date/time.' : '';
+  if (problem) {
+    showToast(problem, 'error');
+    return null;
+  }
+  return values;
+};
+
+// ─── Events: edit in place ───────────────────────────────────────────────────
+const openEventEditor = function(eventId) {
+  var ev = findEvent(eventId);
+  var card = findEventCard(eventId);
+  if (!ev || !card || !canManageEvent(ev)) return;
+
+  // One at a time, so an unsaved edit is never dropped to open another.
+  var openTitle = document.getElementById('editEvTitle');
+  if (openTitle) {
+    showToast('Save or cancel the event you\'re editing first.', 'error');
+    openTitle.focus();
+    return;
+  }
+
+  var startsAt = ev.date && typeof ev.date.toDate === 'function' ? ev.date.toDate() : null;
+  var original = {
+    title:       ev.title || '',
+    date:        startsAt ? formatDateValue(startsAt) : '',
+    time:        startsAt ? formatTimeValue(startsAt) : '19:00',
+    location:    ev.location || '',
+    description: ev.description || ''
+  };
+
+  card.outerHTML =
+    '<form class="card event-edit" id="editEvForm">' +
+      '<div class="page-header-row"><div>' +
+        '<h3 class="profile-name">Edit event</h3>' +
+        '<p class="text-muted">' + escapeHTML(ev.circle === 'all' ? 'Everyone in Enclave' : circleLabel(ev.circle)) +
+          ' can see this event. People going are alerted if the time or place changes.</p>' +
+      '</div></div>' +
+      renderEventFields('editEv', original, '') +
+      '<div class="edit-actions">' +
+        '<button type="button" class="btn btn-ghost" id="editEvCancel">Cancel</button>' +
+        '<button type="submit" class="btn btn-primary" id="editEvSave">Save changes</button>' +
+      '</div>' +
+    '</form>';
+
+  bindDatePickerField('editEvDate');
+  document.getElementById('editEvTitle').focus();
+  document.getElementById('editEvCancel').addEventListener('click', function() { closeEventEditor(eventId); });
+  document.getElementById('editEvForm').addEventListener('submit', function(e) {
+    e.preventDefault();
+    saveEventEdit(eventId, original);
+  });
+};
+
+const closeEventEditor = function(eventId) {
+  renderEventsList();
+  var card = findEventCard(eventId);
+  var editBtn = card && card.querySelector('[data-edit-event]');
+  if (editBtn) editBtn.focus();
+};
+
+const saveEventEdit = function(eventId, original) {
+  var saveBtn = document.getElementById('editEvSave');
+  var values = readEventFields('editEv');
+  if (!values || saveBtn.disabled) return;
+
+  // Send only what changed, so a wording fix never touches the time and
+  // sets off an alert.
+  var changes = {};
+  ['title', 'location', 'description'].forEach(function(field) {
+    if (values[field] !== original[field]) changes[field] = values[field];
+  });
+  if (values.date !== original.date || values.time !== original.time) {
+    changes.date = Timestamp.fromDate(values.startsAt);
+  }
+  if (!Object.keys(changes).length) {
+    closeEventEditor(eventId);
+    return;
+  }
+
+  saveBtn.disabled = true;
+  saveBtn.textContent = 'Saving...';
+  updateDoc(doc(db, 'events', eventId), Object.assign(changes, {
+    updatedAt: serverTimestamp(),
+    updatedBy: state.user.uid
+  })).then(function() {
+    showToast('Event updated.', 'success');
+    loadEvents();
+    loadPanelEvents();
+  }).catch(function(err) {
+    logError('Failed to update event', err);
+    showToast(err.code === 'not-found'
+      ? 'This event was deleted while you were editing.'
+      : 'Couldn\'t save the event. Try again shortly.', 'error');
+    saveBtn.disabled = false;
+    saveBtn.textContent = 'Save changes';
   });
 };
 
@@ -968,33 +1140,11 @@ const renderInlineEventComposer = function() {
             : 'Add a gathering to one of your circles. Only the people in it will see it.') + '</p>' +
         '</div>' +
       '</div>' +
-      '<div class="profile-section">' +
-        '<label class="profile-section-title" for="inlineEvTitle">Title</label>' +
-        '<input type="text" id="inlineEvTitle" class="edit-input" maxlength="80" placeholder="e.g. Poker Night" />' +
-      '</div>' +
-      '<div class="profile-section event-date-row">' +
-        '<div class="event-date-row-cell">' +
-          renderDatePickerField('inlineEvDate', 'Date', defaultDate) +
-        '</div>' +
-      '<div class="event-date-row-cell">' +
-        '<label class="profile-section-title" for="inlineEvTime">Time</label>' +
-        '<select id="inlineEvTime" class="edit-input">' +
-          renderTimeOptions('19:00') +
-        '</select>' +
-      '</div>' +
-      '</div>' +
-      '<div class="profile-section">' +
-        '<label class="profile-section-title" for="inlineEvLocation">Location</label>' +
-        '<input type="text" id="inlineEvLocation" class="edit-input" maxlength="120" placeholder="e.g. Bob\'s place" />' +
-      '</div>' +
-      '<div class="profile-section">' +
-        '<label class="profile-section-title" for="inlineEvCircle">Circle</label>' +
-        '<select id="inlineEvCircle" class="edit-input">' + renderEventCircleOptions() + '</select>' +
-      '</div>' +
-      '<div class="profile-section">' +
-        '<label class="profile-section-title" for="inlineEvDesc">Description</label>' +
-        '<textarea id="inlineEvDesc" class="edit-input edit-textarea" rows="3" maxlength="400" placeholder="Optional details..."></textarea>' +
-      '</div>' +
+      renderEventFields('inlineEv', { title: '', date: defaultDate, time: '19:00', location: '', description: '' },
+        '<div class="profile-section">' +
+          '<label class="profile-section-title" for="inlineEvCircle">Circle</label>' +
+          '<select id="inlineEvCircle" class="edit-input">' + renderEventCircleOptions() + '</select>' +
+        '</div>') +
       '<div class="edit-actions">' +
         '<button type="button" class="btn btn-primary" id="inlineEvSaveBtn">Create Event</button>' +
       '</div>' +
@@ -1023,24 +1173,14 @@ const handleInlineCreateEvent = function() {
   }
 
   var titleEl    = document.getElementById('inlineEvTitle');
-  var dateEl     = document.getElementById('inlineEvDate');
-  var timeEl     = document.getElementById('inlineEvTime');
   var locationEl = document.getElementById('inlineEvLocation');
   var circleEl   = document.getElementById('inlineEvCircle');
   var descEl     = document.getElementById('inlineEvDesc');
   var saveBtn    = document.getElementById('inlineEvSaveBtn');
 
-  if (!titleEl || !dateEl || !timeEl || !locationEl || !circleEl || !descEl) {
-    showToast('Form elements missing. See console.', 'error');
-    return;
-  }
-
-  var title    = titleEl.value.trim();
-  var dateVal  = dateEl.value;
-  var timeVal  = timeEl.value;
-  var location = locationEl.value.trim();
-  var circle   = circleEl.value;
-  var desc     = descEl.value.trim();
+  // The page changed before the click was handled.
+  if (!circleEl) return;
+  var circle = circleEl.value;
 
   var resetBtn = function() {
     if (saveBtn) {
@@ -1054,14 +1194,8 @@ const handleInlineCreateEvent = function() {
     resetBtn();
     return;
   }
-  if (!title)    { showToast('Title is required.', 'error');    resetBtn(); return; }
-  if (!dateVal)  { showToast('Date is required.', 'error');     resetBtn(); return; }
-  if (!timeVal)  { showToast('Time is required.', 'error');     resetBtn(); return; }
-  if (!location) { showToast('Location is required.', 'error'); resetBtn(); return; }
-
-  var combined = new Date(dateVal + 'T' + timeVal);
-  if (isNaN(combined.getTime())) {
-    showToast('Invalid date/time.', 'error');
+  var values = readEventFields('inlineEv');
+  if (!values) {
     resetBtn();
     return;
   }
@@ -1076,11 +1210,11 @@ const handleInlineCreateEvent = function() {
     return;
   }
   addDoc(collection(db, 'events'), {
-    title:       title,
-    date:        Timestamp.fromDate(combined),
-    location:    location,
+    title:       values.title,
+    date:        Timestamp.fromDate(values.startsAt),
+    location:    values.location,
     circle:      circle,
-    description: desc,
+    description: values.description,
     createdBy:   state.user.uid,
     createdAt:   serverTimestamp(),
     rsvpCount:   0

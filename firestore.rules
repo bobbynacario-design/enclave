@@ -561,26 +561,31 @@ service cloud.firestore {
     match /events/{eventId} {
       allow get, list: if signedIn() &&
         canAccessCircle(resource.data.circle);
-      // Admins add events anywhere they can see. Members add them only to
-      // member circles they're in, with the same fields the app writes.
+      function validEventDetails() {
+        return request.resource.data.title is string &&
+          request.resource.data.title.size() > 0 &&
+          request.resource.data.title.size() <= 80 &&
+          request.resource.data.date is timestamp &&
+          request.resource.data.location is string &&
+          request.resource.data.location.size() <= 120 &&
+          request.resource.data.get('description', '') is string &&
+          request.resource.data.get('description', '').size() <= 400;
+      }
+
+      // Admins add events anywhere they can see. Members add them to any
+      // circle they're in, with the same fields the app writes. Events for
+      // All members stay with admins.
       allow create: if (
         isAdmin() &&
         canAccessCircle(request.resource.data.circle)
       ) || (
         signedIn() &&
-        isMemberCircle(request.resource.data.circle) &&
+        request.resource.data.circle != 'all' &&
         inCircle(request.resource.data.circle) &&
         request.resource.data.keys().hasOnly(['title', 'date', 'location', 'circle', 'description', 'createdBy', 'createdAt', 'rsvpCount']) &&
         request.resource.data.createdBy == request.auth.uid &&
         request.resource.data.rsvpCount == 0 &&
-        request.resource.data.title is string &&
-        request.resource.data.title.size() > 0 &&
-        request.resource.data.title.size() <= 80 &&
-        request.resource.data.date is timestamp &&
-        request.resource.data.location is string &&
-        request.resource.data.location.size() <= 120 &&
-        request.resource.data.get('description', '') is string &&
-        request.resource.data.get('description', '').size() <= 400
+        validEventDetails()
       );
 
       // The person who added it, the circle's owner, or an admin.
@@ -596,18 +601,31 @@ service cloud.firestore {
         ownsCircle(resource.data.circle)
       );
 
-      allow update: if (
-        isAdmin() &&
-        canAccessCircle(resource.data.circle) &&
-        request.resource.data.circle == resource.data.circle
-      ) || (
-        signedIn() &&
-        canAccessCircle(resource.data.circle) &&
-        canAccessCircle(request.resource.data.circle) &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rsvpCount']) &&
-        request.resource.data.rsvpCount is int &&
-        request.resource.data.rsvpCount >= 0
-      );
+      // Cheap checks come first: a rule gives up after 1000 expressions.
+      function changedOnly(fields) {
+        return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+      }
+
+      // Nobody can move an event to another circle. Admins can change the
+      // rest; everyone in the circle can RSVP; whoever added the event, or
+      // the circle's owner, can edit its details.
+      allow update: if signedIn() &&
+        request.resource.data.circle == resource.data.circle &&
+        canAccessCircle(resource.data.circle) && (
+          (
+            changedOnly(['rsvpCount']) &&
+            request.resource.data.rsvpCount is int &&
+            request.resource.data.rsvpCount >= 0
+          ) || (
+            changedOnly(['title', 'date', 'location', 'description', 'updatedAt', 'updatedBy']) &&
+            request.resource.data.updatedBy == request.auth.uid &&
+            request.resource.data.updatedAt == request.time &&
+            validEventDetails() &&
+            (resource.data.get('createdBy', '') == request.auth.uid ||
+              ownsCircle(resource.data.circle))
+          ) ||
+          isAdmin()
+        );
 
       match /rsvps/{userId} {
         allow get, list: if signedIn() &&

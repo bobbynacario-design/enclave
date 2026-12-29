@@ -1,7 +1,7 @@
 // Enclave Service Worker
 
-// Circle-first shell
-const CACHE_NAME = 'enclave-shell-v4';
+// v5: this worker now shows pushes and opens what they're about
+const CACHE_NAME = 'enclave-shell-v5';
 
 const PRECACHE_URLS = [
   './',
@@ -107,6 +107,60 @@ self.addEventListener('activate', event => {
       );
     }).then(() => self.clients.claim())
   );
+});
+
+// ─── Push ──────────────────────────────────────────────────────────────────────
+// Handled here, not in firebase-messaging-sw.js: only one worker can run per
+// scope, and index.html registers this one on every load, so push
+// subscriptions belong to it.
+
+// Open Enclave windows. The origin is shared with sibling apps on github.io,
+// so match on this app's own path.
+function enclaveWindows() {
+  return self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    .then(windows => windows.filter(w => w.url.startsWith(self.registration.scope)));
+}
+
+// The page a push is about, as sent by the sendNotificationPush function.
+function pushTarget(data) {
+  let params = {};
+  try { params = JSON.parse(data.params || '{}') || {}; } catch (err) { /* open the page itself */ }
+  const url = new URL(self.registration.scope);
+  url.searchParams.set('page', data.page || 'home');
+  Object.keys(params).forEach(key => url.searchParams.set(key, params[key]));
+  return { url: url.href, page: data.page || 'home', params: params };
+}
+
+self.addEventListener('push', event => {
+  let message = null;
+  try { message = event.data.json(); } catch (err) { return; }
+  if (!message || !message.notification) return;
+
+  // Someone using Enclave already sees the badge. Safari withdraws push
+  // permission from sites that receive a push without showing it, so it
+  // always gets one.
+  const agent = self.navigator.userAgent;
+  const mustShow = /AppleWebKit/.test(agent) && !/Chrome|Chromium/.test(agent);
+
+  event.waitUntil(enclaveWindows().then(windows => {
+    if (!mustShow && windows.some(w => w.focused)) return;
+    return self.registration.showNotification(message.notification.title || 'Enclave', {
+      body: message.notification.body || '',
+      icon: './icon-192.png',
+      data: pushTarget(message.data || {})
+    });
+  }));
+});
+
+self.addEventListener('notificationclick', event => {
+  const target = event.notification.data || pushTarget({});
+  event.notification.close();
+  event.waitUntil(enclaveWindows().then(windows => {
+    const open = windows.find(w => w.visibilityState === 'visible') || windows[0];
+    if (!open) return self.clients.openWindow(target.url);
+    open.postMessage({ type: 'OPEN_PAGE', page: target.page, params: target.params });
+    return open.focus();
+  }));
 });
 
 // ─── Fetch ─────────────────────────────────────────────────────────────────────

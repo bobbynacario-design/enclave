@@ -16,7 +16,7 @@ import {
 
 import { db } from '../../firebase.js';
 
-import { state, shellState, projectsState, feedState, circlesState } from '../state.js';
+import { state, shellState, projectsState, feedState, eventsState, circlesState } from '../state.js';
 
 import { escapeHTML, escapeAttr } from '../util/escape.js';
 
@@ -554,7 +554,12 @@ export var renderShell = function() {
     loadPanelCircles();
     loadSidebarProjects();
     syncResponsivePanels();
-    loadPage(state.currentPage, { circle: state.activeCircle, view: feedState.filter, postId: feedState.targetPostId });
+    loadPage(state.currentPage, {
+      circle: state.activeCircle,
+      view: feedState.filter,
+      postId: feedState.targetPostId,
+      eventId: eventsState.targetEventId
+    });
     openOnboarding();
   }).catch(function(err) {
     logError('Failed to load shell', err);

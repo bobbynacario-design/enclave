@@ -69,18 +69,30 @@ registerShellRenderer(function()      { renderShell(); });
 registerURLApplier(function()         { applyURLState(); });
 registerCirclesRefresher(function()   { return refreshCircleAccess(); });
 
-registerNotificationNavigator(function(page, params) {
+const openLink = function(page, params) {
   if (page && VALID_PAGES[page]) {
     const qs = Object.keys(params).map(function(k) { return k + '=' + encodeURIComponent(params[k]); }).join('&');
     const url = '?page=' + page + (qs ? '&' + qs : '');
     window.history.replaceState(null, '', url);
+    // Still signing in: the address is read once the member is let in.
+    if (!state.user || !document.querySelector('.shell')) return;
 
     if (page === 'projects' && params.projectId) {
       projectsState.activeProjectId = params.projectId;
     }
     loadPage(page, params);
   }
-});
+};
+
+registerNotificationNavigator(openLink);
+
+// Tapping a push while Enclave is already open (see sw.js).
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', function(event) {
+    const message = event.data || {};
+    if (message.type === 'OPEN_PAGE') openLink(message.page, message.params || {});
+  });
+}
 
 // ─── Auth state listener ──────────────────────────────────────────────────────
 onAuthStateChanged(auth, function(user) {

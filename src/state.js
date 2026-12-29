@@ -15,7 +15,8 @@ export const authFlowState = {
 
 export const eventsState = {
   upcoming: [],
-  past: []
+  past: [],
+  targetEventId: ''
 };
 
 export const feedState = {

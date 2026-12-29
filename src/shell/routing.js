@@ -7,6 +7,7 @@ import {
   membersState,
   messagesState,
   projectsState,
+  eventsState,
   resetProjectDetailState,
   resetMessagesState,
   resetResourcesState
@@ -103,6 +104,7 @@ export var applyURLState = function() {
   var postId = params.get('postId');
   var peerId = params.get('peer');
   var memberId = params.get('member');
+  var eventId = params.get('eventId');
 
   state.currentPage = Object.hasOwn(VALID_PAGES, page) ? page : 'home';
   state.activeCircle = Object.hasOwn(roomPages, state.currentPage) && listVisibleCircles(state).includes(circle) ? circle : '';
@@ -120,6 +122,7 @@ export var applyURLState = function() {
   }
 
   membersState.targetMemberId = state.currentPage === 'members' ? (memberId || '') : '';
+  eventsState.targetEventId = state.currentPage === 'events' ? (eventId || '') : '';
 
   if (state.currentPage === 'feed') {
     feedState.targetPostId = postId || '';
@@ -174,6 +177,12 @@ export var syncURLState = function() {
     params.delete('member');
   }
 
+  if (state.currentPage === 'events' && eventsState.targetEventId) {
+    params.set('eventId', eventsState.targetEventId);
+  } else {
+    params.delete('eventId');
+  }
+
   var nextURL = window.location.pathname + '?' + params.toString();
   window.history.replaceState({}, '', nextURL);
 };
@@ -215,6 +224,7 @@ export var loadPage = function(page, pageParams) {
   teardownProjectsPage();
   state.currentPage = page;
   membersState.targetMemberId = requestedMemberId;
+  eventsState.targetEventId = page === 'events' ? (params.eventId || '') : '';
   syncURLState();
   syncResponsivePanels();
 
@@ -257,7 +267,7 @@ export var loadPage = function(page, pageParams) {
     // Page-specific init
     if (page === 'feed')          initFeedPage();
     if (page === 'members')       initMembersPage();
-    if (page === 'events')        initEventsPage(params.eventId);
+    if (page === 'events')        initEventsPage();
     if (page === 'admin')         initAdminPage();
     if (page === 'messages')      initMessagesPage();
     if (page === 'projects')      initProjectsPage();

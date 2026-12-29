@@ -93,11 +93,10 @@ export const isCircleOwner = function(circleId, state) {
   return !!(circle && state.user && circle.ownerId === state.user.uid);
 };
 
-// Where someone can add events: admins anywhere they can see, including All
-// members; everyone else the circles members started that they're in.
+// Where someone can add events: any circle they're in. Admins can also add
+// them for All members and in the original circles.
 export const eventCircleIds = function(state) {
-  if (state.isAdmin) return ['all'].concat(listVisibleCircles(state));
-  return listVisibleCircles(state).filter(function(c) { return !isLegacyCircle(c); });
+  return (state.isAdmin ? ['all'] : []).concat(listVisibleCircles(state));
 };
 
 // Circles someone can post to: the ones they can see.

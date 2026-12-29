@@ -3948,6 +3948,7 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
 
 .event-actions {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
 }

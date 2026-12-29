@@ -3,8 +3,7 @@
 
 import {
   getToken,
-  deleteToken,
-  onMessage
+  deleteToken
 } from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging.js';
 
 import {
@@ -21,26 +20,14 @@ import { showToast } from '../ui/toast.js';
 
 var VAPID_KEY = 'BISFf7BoZ7wV4j_OhBr76JICT9MgvEBT5PzDXQFzDnzw7Hxw7-5bUyVx1nq3NSOBdSx5eR96zfoap_ZPovJIoYg';
 
-// Register or retrieve the Firebase Messaging service worker.
-// FCM by default looks for /firebase-messaging-sw.js at the
-// origin root, but the app lives at /enclave/, so we register
-// explicitly and pass the registration to getToken.
-var fcmSwRegistration = null;
+// The app's own service worker (sw.js, registered by index.html) also
+// receives pushes. FCM by default looks for its own worker at the origin
+// root, so pass this registration to getToken.
 var registerFcmSw = async function() {
-  if (fcmSwRegistration) return fcmSwRegistration;
   if (!('serviceWorker' in navigator)) return null;
   try {
-    // Check if already registered (e.g. from previous session)
-    var existing = await navigator.serviceWorker.getRegistration('./firebase-messaging-sw.js');
-    if (existing) {
-      fcmSwRegistration = existing;
-      return existing;
-    }
-    // Register fresh
-    fcmSwRegistration = await navigator.serviceWorker.register(
-      './firebase-messaging-sw.js'
-    );
-    return fcmSwRegistration;
+    await navigator.serviceWorker.register('./sw.js');
+    return await navigator.serviceWorker.ready;
   } catch (err) {
     logError('FCM SW register failed', err);
     return null;
@@ -100,14 +87,6 @@ export var enablePush = async function() {
     var userRef = doc(db, 'users', state.user.uid);
     await updateDoc(userRef, {
       fcmTokens: arrayUnion(token)
-    });
-
-    // Subscribe to in-app foreground messages so we can optionally
-    // show toasts when the app is open
-    onMessage(messaging, function(payload) {
-      // Most users will see the in-app notification badge anyway.
-      // Log to confirm wiring works.
-      console.log('[FCM] Foreground message:', payload);
     });
 
     showToast('Notifications enabled.', 'success');

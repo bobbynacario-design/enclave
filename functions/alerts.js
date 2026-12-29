@@ -1,0 +1,172 @@
+"use strict";
+
+// Tells a circle when something is added to it. Each alert is a doc in
+// `notifications`, which sendNotificationPush (index.js) turns into a push
+// for members who switched those on.
+
+const {FieldValue} = require("firebase-admin/firestore");
+const {seesCircle} = require("./digest");
+
+const BATCH_SIZE = 400;
+const ALREADY_EXISTS = 6;
+
+// The original circles can predate their circle record.
+const LEGACY_NAMES = {
+  "hustle-hub": "Hustle Hub",
+  "work-network": "Work Network",
+  "family": "Family",
+};
+
+const circleName = async (db, circle) => {
+  if (circle === "all") return "All members";
+  const snap = await db.collection("circles").doc(circle).get();
+  return String((snap.exists && snap.data().name) ||
+    LEGACY_NAMES[circle] || "a circle");
+};
+
+const toMillis = (value) =>
+  value && typeof value.toMillis === "function" ? value.toMillis() : NaN;
+
+const manilaTime = (ms) => new Intl.DateTimeFormat("en-US", {
+  timeZone: "Asia/Manila",
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+}).format(new Date(ms)) + " (Manila)";
+
+// Who can see this circle, and the name of whoever acted. A member removed
+// from Enclave keeps a user doc but loses their allowlist entry, so both
+// are checked.
+const loadAudience = async (db, circle, actorId) => {
+  const [usersSnap, allowSnap] = await Promise.all([
+    db.collection("users").get(),
+    db.collection("allowlist").get(),
+  ]);
+  const invited = new Set(allowSnap.docs.map((d) => d.id.toLowerCase()));
+  let actorName = "";
+  const uids = [];
+  usersSnap.forEach((doc) => {
+    const user = doc.data() || {};
+    if (doc.id === actorId) {
+      actorName = String(user.name || "");
+    } else if (invited.has(String(user.email || "").toLowerCase()) &&
+        seesCircle(user, circle)) {
+      uids.push(doc.id);
+    }
+  });
+  return {uids: uids, actorName: actorName || "A member"};
+};
+
+// Writes one alert per person. Ids are fixed by `key`, so when a trigger is
+// delivered twice the second pass finds them there and nobody hears twice.
+const send = async (db, key, uids, alert) => {
+  for (let i = 0; i < uids.length; i += BATCH_SIZE) {
+    const batch = db.batch();
+    uids.slice(i, i + BATCH_SIZE).forEach((uid) => {
+      const ref = db.collection("notifications").doc(key + "_" + uid);
+      batch.create(ref, Object.assign({
+        recipientId: uid,
+        read: false,
+        createdAt: FieldValue.serverTimestamp(),
+      }, alert));
+    });
+    try {
+      await batch.commit();
+    } catch (err) {
+      if (err.code !== ALREADY_EXISTS) throw err;
+    }
+  }
+  return uids.length;
+};
+
+/**
+ * Alerts a circle to a new post. The post's text stays in the app.
+ *
+ * @param {Object} db Firestore instance.
+ * @param {string} postId Post doc id.
+ * @param {Object} post Post data.
+ * @return {Promise<number>} How many people were alerted.
+ */
+const announcePost = async (db, postId, post) => {
+  if (!post.circle || !post.authorId) return 0;
+  const [name, audience] = await Promise.all([
+    circleName(db, post.circle),
+    loadAudience(db, post.circle, post.authorId),
+  ]);
+  return send(db, "post_" + postId, audience.uids, {
+    type: "circle-post",
+    message: audience.actorName + " posted in " + name + ".",
+    link: {page: "feed", params: {circle: post.circle, postId: postId}},
+    actorId: post.authorId,
+    actorName: audience.actorName,
+  });
+};
+
+/**
+ * Alerts a circle to a new event. Events added after the fact stay quiet.
+ *
+ * @param {Object} db Firestore instance.
+ * @param {string} eventId Event doc id.
+ * @param {Object} event Event data.
+ * @return {Promise<number>} How many people were alerted.
+ */
+const announceEvent = async (db, eventId, event) => {
+  const starts = toMillis(event.date);
+  if (!event.circle || !(starts > Date.now())) return 0;
+  const [name, audience] = await Promise.all([
+    circleName(db, event.circle),
+    loadAudience(db, event.circle, event.createdBy),
+  ]);
+  return send(db, "event_" + eventId, audience.uids, {
+    type: "circle-event",
+    message: audience.actorName + " added \"" +
+      String(event.title || "an event") + "\" to " + name + ": " +
+      manilaTime(starts) + ".",
+    link: {page: "events", params: {circle: event.circle, eventId: eventId}},
+    actorId: event.createdBy || "system",
+    actorName: audience.actorName,
+  });
+};
+
+/**
+ * Alerts the people going, and whoever added the event, when its time or
+ * place changes. RSVPs and wording edits stay quiet.
+ *
+ * @param {Object} db Firestore instance.
+ * @param {string} eventId Event doc id.
+ * @param {Object} before Event data before the edit.
+ * @param {Object} after Event data after the edit.
+ * @param {string} changeId Id of this change, the same if redelivered.
+ * @return {Promise<number>} How many people were alerted.
+ */
+const announceEventChange = async (db, eventId, before, after, changeId) => {
+  const starts = toMillis(after.date);
+  const moved = toMillis(before.date) !== starts;
+  const relocated = before.location !== after.location;
+  if (!after.circle || (!moved && !relocated) || !(starts > Date.now())) {
+    return 0;
+  }
+
+  const [rsvps, audience] = await Promise.all([
+    db.collection("events").doc(eventId).collection("rsvps").get(),
+    loadAudience(db, after.circle, after.updatedBy),
+  ]);
+  const involved = new Set(rsvps.docs.map((d) => d.id));
+  involved.add(after.createdBy);
+
+  return send(db, "change_" + String(changeId).replace(/\W/g, "-"),
+      audience.uids.filter((uid) => involved.has(uid)), {
+        type: "event-change",
+        message: audience.actorName + " changed \"" +
+          String(after.title || "an event") + "\": now " +
+          manilaTime(starts) + " at " + String(after.location || "TBD") + ".",
+        link: {page: "events",
+          params: {circle: after.circle, eventId: eventId}},
+        actorId: after.updatedBy || "system",
+        actorName: audience.actorName,
+      });
+};
+
+module.exports = {announcePost, announceEvent, announceEventChange};
