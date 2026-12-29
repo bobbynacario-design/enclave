@@ -222,6 +222,7 @@ async function browserCheck(env) {
     assert.equal(await find('#composeBody').inputValue(),'Draft in travel');
     await click('#composeSubmit');
     await page.locator('.post-body',{hasText:'Draft in travel'}).first().waitFor();
+    await pollCheck({env, page, find, click, checkWidth, capture});
     await click('.sidebar-library [data-page="feed"]');
     await find('#composeCircle').waitFor();
     assert.equal(await find('#composeCircle').inputValue(),'');
@@ -346,6 +347,124 @@ async function browserCheck(env) {
     console.error(errors, page?.url(), await page?.locator('body').innerText().catch(()=>null));
     throw error;
   } finally { await browser.close(); }
+}
+
+// Starts in the trip circle, and leaves the page on it with its poll gone.
+async function pollCheck({env, page, find, click, checkWidth, capture}) {
+  const option = n => find('#pollOptions input').nth(n);
+  const toast = text => find('.toast').getByText(text).first().waitFor();
+  const post = async change => {
+    let found;
+    await env.withSecurityRulesDisabled(async c => {
+      const snap = (await c.firestore().collection('posts').where('body','==','Which weekend for Kyoto?').get()).docs[0];
+      if (change) await snap.ref.update(change);
+      found = {id:snap.id, ...(await snap.ref.get()).data()};
+    });
+    return found;
+  };
+  const poll = page.locator('.post-card', {hasText:'Which weekend for Kyoto?'}).first();
+  const choice = n => poll.locator('[data-poll-choice="' + n + '"]');
+  const picked = (n, yes) => page.waitForFunction(([n, yes]) =>
+    document.querySelector('.poll [data-poll-choice="' + n + '"]')?.getAttribute('aria-pressed') === String(yes) &&
+    !document.querySelector('.poll-saving'), [n, yes]);
+
+  await find('#composeBody').fill('');
+  await click('#pollBtn');
+  await option(0).fill('First "weekend"');
+  await click('#composeSubmit');
+  await toast('Write the question your poll is asking.');
+  await find('#composeBody').fill('Which weekend for Kyoto?');
+  await click('#composeSubmit');
+  await toast('Add at least two options.');
+  await option(1).fill('first "WEEKEND"');
+  await click('#composeSubmit');
+  await toast('Two of the options are the same.');
+  await option(1).fill('Second <b>weekend</b>');
+  for (let n = 2; n < 6; n++) await click('#pollAddOption');
+  assert.ok(await find('#pollAddOption').isHidden());
+  await option(4).fill('Not this month');           // blanks in between are left out
+  await find('#pollMultiple').check();
+  // Leaving and coming back keeps the whole poll.
+  await click('[data-tab="events"]');
+  await find('[data-rsvp]').first().waitFor();
+  await click('.sidebar-link[data-circle="trip"]');
+  await find('#composePoll').waitFor();
+  assert.equal(await option(2).inputValue(),'Not this month');
+  assert.ok(await find('#pollMultiple').isChecked());
+  await capture('poll-compose');
+  await click('#composeSubmit');
+  await poll.waitFor();
+  assert.ok(await find('#composePoll').isHidden());
+  let saved = await post();
+  assert.deepEqual(saved.poll,{options:['First "weekend"','Second <b>weekend</b>','Not this month'],multiple:true});
+  assert.match(await choice(1).innerText(),/Second <b>weekend<\/b>/);
+
+  await choice(0).focus();
+  await page.keyboard.press('Enter');
+  await picked(0, true);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.pollChoice),'0'); // keyboard keeps its place
+  await choice(1).click();
+  await picked(1, true);
+  assert.deepEqual((await post()).pollVotes,{maya:{choices:[0,1],name:'Maya Lee'}});
+  await choice(1).click();
+  await picked(1, false);
+
+  // Someone else votes while Maya is writing a comment.
+  await poll.locator('[data-toggle-comments-post]').click();
+  await poll.locator('[data-comment-input]').fill('I can do either');
+  await post({'pollVotes.lee':{choices:[0,2],name:'Alex Lee'}});
+  await poll.getByText('You, Alex Lee').waitFor();
+  await poll.getByText('2 people voted').waitFor();
+  await page.keyboard.type(' one');
+  assert.equal(await poll.locator('[data-comment-input]').inputValue(),'I can do either one');
+  await capture('poll');
+
+  // Home asks for a vote until there is one.
+  await click('.sidebar-nav [data-page="home"]');
+  const row = page.locator('#homePosts .home-row', {hasText:'Which weekend for Kyoto?'});
+  await row.getByText('Voted', {exact:true}).waitFor();
+  await page.setViewportSize({width:375,height:812});
+  await row.click();
+  await choice(0).click();
+  await picked(0, false);
+  await checkWidth();
+  await poll.scrollIntoViewIfNeeded();
+  await capture('poll-mobile');
+  await click('#pollBtn');
+  await checkWidth();
+  await capture('poll-compose-mobile');
+  await click('#pollBtn');
+  await click('.mobile-nav [data-page="home"]');
+  await row.getByText('Vote', {exact:true}).waitFor();
+  await checkWidth();
+  await row.click();
+
+  await poll.getByText('Close poll').click();
+  await poll.getByText('Reopen poll').waitFor();
+  assert.ok(await choice(0).isDisabled());
+  await toast('Poll closed.');
+  await click('#mobileThemeToggle');
+  await poll.scrollIntoViewIfNeeded();
+  await capture('poll-closed');
+  await click('#mobileThemeToggle');
+  await poll.getByText('Reopen poll').click();
+  await poll.getByText('Close poll').waitFor();
+  // Two quick taps count once.
+  await choice(2).dblclick();
+  await picked(2, true);
+  saved = await post();
+  assert.deepEqual(saved.pollVotes.maya.choices,[2]);
+
+  // The same poll on a profile.
+  await page.setViewportSize({width:1380,height:920});
+  await page.evaluate(() => window.enclaveGoPage('you'));
+  await click('[data-personal="profile"]');
+  const profile = page.locator('#profilePosts .post-card', {hasText:'Which weekend for Kyoto?'});
+  await profile.locator('[data-poll-choice="1"]').click();
+  await profile.locator('[data-poll-choice="1"][aria-pressed="true"]').waitFor();
+  assert.deepEqual((await post()).pollVotes.maya.choices,[2,1]);
+  await page.keyboard.press('Escape');
+  await env.withSecurityRulesDisabled(c => c.firestore().doc('posts/' + saved.id).delete());
 }
 
 async function testCircleLifecycle(env) {

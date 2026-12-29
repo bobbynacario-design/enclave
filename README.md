@@ -64,6 +64,19 @@ Release in this order, because the new app relies on the new rules:
 2. Deploy the `announcePost`, `announceEvent` and `announceEventChange` functions.
 3. Push the static app.
 
+## Circle polls (v178)
+
+Any post can ask a poll with two to six options. The post's text is the question.
+Everyone who can see the post can vote, change or take back their vote, and see
+who picked what. Whoever asked, the circle's owner and admins can close or reopen
+it. Options can't change once posted, and nobody can change someone else's vote.
+
+Release in this order, because voting relies on the new rules:
+
+1. Publish the Firestore rules.
+2. Deploy the `announcePost` function, which now says when a post is a poll.
+3. Push the static app.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.
@@ -77,10 +90,11 @@ command in another.
 firebase emulators:start --project demo-enclave --only firestore,storage --config firebase.test.json
 node tests/circles.cjs --browser
 node tests/alerts.cjs
+node tests/polls.cjs
 node tests/push.cjs
 ```
 
-The three can run at the same time. `push.cjs` needs Playwright and Chrome but no
+All four can run at the same time. `push.cjs` needs Playwright and Chrome but no
 emulator.
 
 Omit `--browser` for the rules, digest and invitation checks alone. Browser checks

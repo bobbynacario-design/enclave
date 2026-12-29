@@ -2284,6 +2284,130 @@ body.light .login-form-message.is-success {
   word-break: break-all;
 }
 
+/* ─── Polls ──────────────────────────────────────────────────────────────── */
+.poll {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.poll-option {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  column-gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius);
+  /* The result bar, as wide as the share of voters who picked this. */
+  background: linear-gradient(var(--accent-dim), var(--accent-dim)) 0 0 / var(--share) 100% no-repeat var(--surface-2);
+  color: var(--text);
+  font: 14px var(--sans);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.poll-option-picked {
+  border-color: var(--accent-text);
+}
+
+/* Only with a mouse: on touch screens hover sticks after a tap, and would
+   make an option you took back look picked. */
+@media (hover: hover) {
+  .poll-option:hover:enabled {
+    border-color: var(--accent-text);
+  }
+}
+
+.poll-option:disabled {
+  cursor: default;
+}
+
+.poll-mark {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--border-control);
+  border-radius: 50%;
+  font-size: 12px;
+}
+
+.poll-multiple .poll-mark {
+  border-radius: 4px;
+}
+
+.poll-option-picked .poll-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.poll-count {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.poll-names {
+  grid-column: 2 / -1;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.poll-saving {
+  opacity: 0.6;
+}
+
+.poll-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 24px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.poll-close {
+  padding: 6px 0;
+  border: none;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.poll-form {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.poll-form[hidden],
+.poll-form [hidden] {
+  display: none;
+}
+
+.poll-form-options {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+
+.poll-form-options .edit-input {
+  min-height: 44px;
+}
+
+.poll-form input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+}
+
 /* Drive attachment on post card */
 .post-attachment {
   display: flex;
@@ -7106,6 +7230,8 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
   .directory-open small { font-size: 12px; }
   .in-room .compose-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
   .in-room .compose-actions button { font-size: 13px; padding-inline: 4px; }
+  .in-room .compose-actions .btn-primary { grid-column: 1 / -1; }
+  .poll-close { min-height: 44px; }
   .in-room .compose-status-row:has(.compose-draft-status:empty) { display: none; }
 }
 

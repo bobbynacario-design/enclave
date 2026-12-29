@@ -20,6 +20,15 @@
       <button type="button" class="compose-prompt" data-compose-prompt="Looking for a collaborator on: ">Find a collaborator</button>
     </div>
   </div>
+  <div id="composePoll" class="poll-form" role="group" aria-label="Poll" hidden>
+    <p class="form-help">Your post is the question. Everyone who can see it can vote, and see who picked what.</p>
+    <div id="pollOptions" class="poll-form-options"></div>
+    <button type="button" class="btn btn-ghost" id="pollAddOption">Add option</button>
+    <label class="digest-toggle">
+      <input type="checkbox" id="pollMultiple" />
+      <span>Let people pick more than one</span>
+    </label>
+  </div>
   <div id="photoAttachmentPreview" class="photo-preview" hidden></div>
   <div id="driveAttachmentPreview" class="drive-preview" hidden></div>
   <div class="compose-status-row">
@@ -28,6 +37,7 @@
   </div>
   <div class="compose-actions">
     <button type="button" class="btn btn-ghost" id="htmlImportBtn">&#60;/&#62; HTML</button>
+    <button type="button" class="btn btn-ghost" id="pollBtn" aria-controls="composePoll" aria-expanded="false">&#128202; Poll</button>
     <button type="button" class="btn btn-ghost" id="photoAttachBtn">&#128247; Photos</button>
     <button type="button" class="btn btn-ghost" id="driveAttachBtn">&#128193; Attach from Drive</button>
     <button class="btn btn-primary" id="composeSubmit">Post</button>

@@ -43,6 +43,7 @@ import {
   renderPostImages,
   wireLightboxButtons
 } from '../ui/photoAttach.js';
+import { initPollComposer, setPoll, readPoll, pollProblem, renderPoll, wirePolls } from '../ui/poll.js';
 
 // Cross-page
 import { writeNotification } from './notifications.js';
@@ -78,7 +79,8 @@ var saveComposeDraft = function() {
   var key = getComposeDraftKey();
   if (!bodyEl || !circleEl || !key) return;
 
-  if (!bodyEl.value.trim()) {
+  var poll = readPoll();
+  if (!bodyEl.value.trim() && !(poll && poll.options.length)) {
     clearComposeDraft();
     setComposeDraftStatus('');
     return;
@@ -88,6 +90,7 @@ var saveComposeDraft = function() {
     localStorage.setItem(key, JSON.stringify({
       body: bodyEl.value,
       circle: circleEl.value,
+      poll: poll,
       savedAt: Date.now()
     }));
     setComposeDraftStatus('Text draft saved on this device');
@@ -115,7 +118,7 @@ var restoreComposeDraft = function(visibleCircles) {
     var raw = localStorage.getItem(key);
     if (!raw) return;
     var draft = JSON.parse(raw);
-    if (!draft || typeof draft.body !== 'string' || !draft.body.trim() ||
+    if (!draft || typeof draft.body !== 'string' || (!draft.body.trim() && !draft.poll) ||
         !draft.savedAt || Date.now() - draft.savedAt > COMPOSE_DRAFT_MAX_AGE) {
       clearComposeDraft();
       return;
@@ -123,6 +126,7 @@ var restoreComposeDraft = function(visibleCircles) {
     if ((state.activeCircle && draft.circle !== state.activeCircle) ||
         (draft.circle && !visibleCircles.includes(draft.circle))) return;
     bodyEl.value = draft.body;
+    if (draft.poll) setPoll(draft.poll);
     if (visibleCircles.indexOf(draft.circle) !== -1) circleEl.value = draft.circle;
     setComposeDraftStatus('Text draft restored from this device');
   } catch (err) {
@@ -199,6 +203,7 @@ export const initFeedPage = function() {
 
   // Photo attachments
   initPhotoAttach();
+  initPollComposer(queueComposeDraftSave);
 
   const room = state.activeCircle;
   composeCircle.innerHTML = room
@@ -567,6 +572,13 @@ var handleComposeSubmit = function() {
   }
   var draftKey = getComposeDraftKey();
   var originalBody = bodyEl.value;
+  var poll = readPoll();
+  var problem = poll ? pollProblem(poll, body) : '';
+  if (problem) {
+    showToast(problem, 'error');
+    return;
+  }
+
   if (!body && !driveAttachment.fileUrl && getPendingPhotoCount() === 0) {
     showToast('Write something, add photos, or attach a file.', 'error');
     return;
@@ -585,6 +597,8 @@ var handleComposeSubmit = function() {
     reacts:         [],
     comments:       []
   };
+
+  if (poll) post.poll = poll;
 
   // Attach Drive file if present
   if (driveAttachment.fileUrl) {
@@ -622,6 +636,7 @@ var handleComposeSubmit = function() {
         return;
       }
       bodyEl.value = '';
+      setPoll(null);
       if (composeDraftTimer) {
         window.clearTimeout(composeDraftTimer);
         composeDraftTimer = null;
@@ -677,6 +692,15 @@ var renderFeedList = function() {
     var pid = input.dataset.commentInput;
     if (pid && input.value) drafts[pid] = input.value;
   });
+
+  // Votes arrive while others are voting or commenting: keep their place.
+  var focused = list.contains(document.activeElement) ? document.activeElement : null;
+  var focusSelector = !focused ? ''
+    : focused.dataset.commentInput ? '[data-comment-input="' + CSS.escape(focused.dataset.commentInput) + '"]'
+    : focused.dataset.pollChoice ? '[data-poll-post="' + CSS.escape(focused.dataset.pollPost) + '"]' +
+        '[data-poll-choice="' + focused.dataset.pollChoice + '"]'
+    : '';
+  var caret = focused && focused.dataset.commentInput ? [focused.selectionStart, focused.selectionEnd] : null;
 
   if (posts.length === 0) {
     var isSavedView = feedState.filter === 'saved';
@@ -772,6 +796,8 @@ var renderFeedList = function() {
     });
   });
 
+  wirePolls(list, updateKnownPoll);
+
   wireLightboxButtons(list, function(postId) {
     var post = getAllKnownFeedPosts().find(function(item) {
       return item.id === postId;
@@ -791,6 +817,12 @@ var renderFeedList = function() {
     var input = list.querySelector('[data-comment-input="' + pid + '"]');
     if (input) input.value = drafts[pid];
   });
+
+  var refocus = focusSelector && list.querySelector(focusSelector);
+  if (refocus) {
+    refocus.focus({ preventScroll: true });
+    if (caret) refocus.setSelectionRange(caret[0], caret[1]);
+  }
 };
 
 // ─── Feed: render single post card ───────────────────────────────────────────
@@ -912,6 +944,7 @@ var renderPostCard = function(p, context) {
         '</div>' +
       '</div>' +
       '<div class="post-body">' + bodyEsc + '</div>' +
+      renderPoll(p) +
       renderPostImages(p) +
       (p.ogUrl ? renderLinkPreview(p) : '') +
       (p.fileUrl
@@ -1041,6 +1074,15 @@ var updateKnownPostComments = function(postId, comments) {
       }
     });
   });
+};
+
+var updateKnownPoll = function(postId, saved) {
+  feedState.livePosts.concat(feedState.olderPosts).forEach(function(post) {
+    if (post.id !== postId) return;
+    if ('pollVotes' in saved) post.pollVotes = saved.pollVotes;
+    if ('pollClosed' in saved) post.pollClosed = saved.pollClosed;
+  });
+  renderFeedList();
 };
 
 var togglePostComments = function(postId, authorId) {
@@ -1256,6 +1298,11 @@ export const loadProfileRecentPosts = function(uid) {
       btn.addEventListener('click', function() {
         handleDeletePost(btn.dataset.deletePost, btn.dataset.postAuthor);
       });
+    });
+
+    wirePolls(container, function(postId, saved) {
+      updateKnownPoll(postId, saved);
+      loadProfileRecentPosts(uid);
     });
 
     wireLightboxButtons(container, function(postId) {

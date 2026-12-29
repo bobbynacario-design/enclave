@@ -4,6 +4,7 @@ import { state, messagesState, notificationsState, circlesState } from '../state
 import { circleLabel, getInitials, getVisibleCircles, listVisibleCircles } from '../util/circles.js';
 import { escapeAttr, escapeHTML } from '../util/escape.js';
 import { relativeTime } from '../util/time.js';
+import { pollStatus } from '../ui/poll.js';
 import { loadPage } from '../util/shell-bridge.js';
 import { handleSignOut } from '../auth/auth.js';
 import { logError } from '../util/log.js';
@@ -39,7 +40,8 @@ function postRow(post, id) {
     escapeHTML(getInitials(post.authorName)) + '</span><span><strong>' +
     escapeHTML(post.authorName || 'Member') + '</strong> · ' + escapeHTML(audience(post.circle)) +
     '<small>' + escapeHTML(time) + '</small><span class="home-excerpt">' +
-    escapeHTML(body.slice(0, 200)) + '</span></span></button>';
+    escapeHTML(body.slice(0, 200)) + '</span></span>' +
+    (pollStatus(post) ? '<span class="home-rsvp">' + pollStatus(post) + '</span>' : '') + '</button>';
 }
 
 export function initHome() {

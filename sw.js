@@ -1,7 +1,7 @@
 // Enclave Service Worker
 
-// v5: this worker now shows pushes and opens what they're about
-const CACHE_NAME = 'enclave-shell-v5';
+// v6: polls
+const CACHE_NAME = 'enclave-shell-v6';
 
 const PRECACHE_URLS = [
   './',
@@ -31,6 +31,7 @@ const PRECACHE_URLS = [
   './src/pages/home.js',
   './src/pages/feed.js',
   './src/ui/photoAttach.js',
+  './src/ui/poll.js',
   './src/util/push.js',
   './src/pages/members.js',
   './src/pages/events.js',

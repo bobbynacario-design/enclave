@@ -97,7 +97,8 @@ const announcePost = async (db, postId, post) => {
   ]);
   return send(db, "post_" + postId, audience.uids, {
     type: "circle-post",
-    message: audience.actorName + " posted in " + name + ".",
+    message: audience.actorName +
+      (post.poll ? " started a poll in " : " posted in ") + name + ".",
     link: {page: "feed", params: {circle: post.circle, postId: postId}},
     actorId: post.authorId,
     actorName: audience.actorName,

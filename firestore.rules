@@ -257,7 +257,63 @@ service cloud.firestore {
       allow get, list: if signedIn() &&
         canAccessCircle(resource.data.circle);
 
-      allow create: if (
+      // A post can ask a poll: `poll` holds the options, which never change
+      // once it's posted, `pollVotes` one vote per member keyed by uid, and
+      // `pollClosed` whether voting has ended.
+      function validOption(options, i) {
+        return options.size() <= i || (
+          options[i] is string &&
+          options[i].size() > 0 &&
+          options[i].size() <= 80
+        );
+      }
+
+      function validPoll(poll) {
+        return poll.keys().hasOnly(['options', 'multiple']) &&
+          poll.multiple is bool &&
+          poll.options is list &&
+          poll.options.size() >= 2 &&
+          poll.options.size() <= 6 &&
+          validOption(poll.options, 0) &&
+          validOption(poll.options, 1) &&
+          validOption(poll.options, 2) &&
+          validOption(poll.options, 3) &&
+          validOption(poll.options, 4) &&
+          validOption(poll.options, 5);
+      }
+
+      function validVote(vote, poll) {
+        return vote.keys().hasOnly(['choices', 'name']) &&
+          vote.name is string &&
+          vote.name.size() <= 100 &&
+          vote.choices is list &&
+          vote.choices.size() > 0 &&
+          vote.choices.size() <= poll.options.size() &&
+          (poll.multiple || vote.choices.size() == 1) &&
+          vote.choices.hasOnly([0, 1, 2, 3, 4, 5][0:poll.options.size()]);
+      }
+
+      function changed() {
+        return request.resource.data.diff(resource.data).affectedKeys();
+      }
+
+      // Cast, change or take back your own vote, and nobody else's.
+      function ownVote() {
+        return changed().hasOnly(['pollVotes']) &&
+          resource.data.get('pollClosed', false) == false &&
+          request.resource.data.pollVotes.diff(resource.data.get('pollVotes', {}))
+            .affectedKeys().hasOnly([request.auth.uid]) &&
+          (!(request.auth.uid in request.resource.data.pollVotes) ||
+            validVote(request.resource.data.pollVotes[request.auth.uid], resource.data.poll));
+      }
+
+      // New posts start with no votes.
+      function validNewPoll() {
+        return !request.resource.data.keys().hasAny(['pollVotes', 'pollClosed']) &&
+          (!('poll' in request.resource.data) || validPoll(request.resource.data.poll));
+      }
+
+      allow create: if validNewPoll() && ((
         isAdmin() &&
         signedIn() &&
         request.resource.data.authorId == request.auth.uid &&
@@ -270,21 +326,33 @@ service cloud.firestore {
           !request.resource.data.keys().hasAny(['isPinned']) ||
           request.resource.data.isPinned == false
         )
-      );
+      ));
 
       // Editing a post, including pinning or responding, cannot move it
-      // or anybody else's comments into a different audience.
+      // or anybody else's comments into a different audience. Nobody, the
+      // author and admins included, can change a poll's options or another
+      // member's vote.
       allow update: if signedIn() &&
         request.resource.data.circle == resource.data.circle &&
         canAccessCircle(resource.data.circle) && (
-          isAdmin() || (
-            request.resource.data.authorId == resource.data.authorId && (
-              (resource.data.authorId == request.auth.uid &&
-                request.resource.data.get('isPinned', false) == resource.data.get('isPinned', false)) ||
-              (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reacts']) &&
-                request.resource.data.reacts is list) ||
-              (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments']) &&
-                request.resource.data.comments is list)
+          ownVote() || (
+            changed().hasOnly(['pollClosed']) &&
+            'poll' in resource.data &&
+            request.resource.data.pollClosed is bool &&
+            (resource.data.authorId == request.auth.uid || isAdmin() ||
+              ownsCircle(resource.data.circle))
+          ) || (
+            !changed().hasAny(['poll', 'pollVotes', 'pollClosed']) && (
+              isAdmin() || (
+                request.resource.data.authorId == resource.data.authorId && (
+                  (resource.data.authorId == request.auth.uid &&
+                    request.resource.data.get('isPinned', false) == resource.data.get('isPinned', false)) ||
+                  (changed().hasOnly(['reacts']) &&
+                    request.resource.data.reacts is list) ||
+                  (changed().hasOnly(['comments']) &&
+                    request.resource.data.comments is list)
+                )
+              )
             )
           )
         );

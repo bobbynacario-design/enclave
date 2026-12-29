@@ -121,6 +121,11 @@ async function checkAlerts() {
     assert.deepEqual(list[0].link, { page: 'feed', params: { circle: 'trip', postId: 'p1' } });
 
     await reset();
+    list = await add(triggers.announcePost, 'postId', 'posts/p3', { circle: 'trip', authorId: 'cleo', body: 'When?',
+      poll: { options: ['May', 'June'], multiple: false } });
+    assert.equal(list[0].message, 'Cleo started a poll in Travel Crew.');
+
+    await reset();
     list = await add(triggers.announcePost, 'postId', 'posts/p2', { circle: 'all', authorId: 'dev', body: 'Hi' });
     assert.deepEqual(heard(list), ['ana', 'ben', 'cleo']); // not Gone
 
