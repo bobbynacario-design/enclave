@@ -309,11 +309,42 @@ service cloud.firestore {
 
       // New posts start with no votes.
       function validNewPoll() {
-        return !request.resource.data.keys().hasAny(['pollVotes', 'pollClosed']) &&
+        return !request.resource.data.keys().hasAny(['pollVotes', 'pollClosed', 'pollEventId', 'pollChoice']) &&
           (!('poll' in request.resource.data) || validPoll(request.resource.data.poll));
       }
 
-      allow create: if validNewPoll() && ((
+      function validAlbumImage(image, circle) {
+        let parts = image.path.split('/');
+        return image.url is string && parts.size() == 4 && parts[0] == 'post-images' &&
+          parts[1] == request.auth.uid && parts[2] == circle && parts[3].size() > 0;
+      }
+
+      function validCollectionPost(data) {
+        return !('kind' in data) || (data.circle != 'all' && !('poll' in data) && (
+          (data.kind == 'discussion' && data.topic is string && data.topic.size() > 0 &&
+            data.topic.size() <= 100 && data.body is string && data.body.size() > 0 && data.body.size() <= 2000) ||
+          (data.kind == 'album' && data.albumName is string && data.albumName.size() > 0 &&
+            data.albumName.size() <= 60 && data.images is list && data.images.size() > 0 &&
+            data.images.size() <= 4 && validAlbumImage(data.images[0], data.circle) &&
+            (data.images.size() < 2 || validAlbumImage(data.images[1], data.circle)) &&
+            (data.images.size() < 3 || validAlbumImage(data.images[2], data.circle)) &&
+            (data.images.size() < 4 || validAlbumImage(data.images[3], data.circle)))
+        ));
+      }
+
+      function linkEvent() {
+        let next = request.resource.data;
+        let event = getAfter(/databases/$(database)/documents/events/$(next.pollEventId)).data;
+        return !('pollEventId' in resource.data) && next.pollClosed == true &&
+          resource.data.get('pollVotes', {}).size() > 0 &&
+          next.pollChoice is int && next.pollChoice >= 0 &&
+          next.pollChoice < resource.data.poll.options.size() &&
+          (resource.data.authorId == request.auth.uid || isAdmin() || ownsCircle(resource.data.circle)) &&
+          event.createdBy == request.auth.uid && event.circle == resource.data.circle &&
+          event.sourcePollId == postId && event.createdAt == request.time;
+      }
+
+      allow create: if validNewPoll() && validCollectionPost(request.resource.data) && ((
         isAdmin() &&
         signedIn() &&
         request.resource.data.authorId == request.auth.uid &&
@@ -328,34 +359,33 @@ service cloud.firestore {
         )
       ));
 
-      // Editing a post, including pinning or responding, cannot move it
-      // or anybody else's comments into a different audience. Nobody, the
-      // author and admins included, can change a poll's options or another
-      // member's vote.
+      // Route each operation to just its own checks, keeping even denied
+      // writes within Firestore's per-request expression budget.
+      function validPostUpdate(fields) {
+        let old = resource.data;
+        let next = request.resource.data;
+        return fields.hasAny(['pollVotes']) ? ownVote() :
+          fields.hasAny(['pollEventId']) ?
+            fields.hasOnly(['pollEventId','pollChoice','pollClosed']) && linkEvent() :
+          fields.hasAny(['pollClosed']) ?
+            fields.hasOnly(['pollClosed']) && !('pollEventId' in old) &&
+            'poll' in old && next.pollClosed is bool &&
+            (old.authorId == request.auth.uid || isAdmin() || ownsCircle(old.circle)) :
+          fields.hasAny(['isPinned']) ?
+            fields.hasOnly(['isPinned']) && next.isPinned is bool &&
+            (isAdmin() || ownsCircle(old.circle)) :
+          !fields.hasAny(['poll','pollChoice','kind','topic','albumName']) &&
+            (old.get('kind', '') != 'album' || !fields.hasAny(['images'])) &&
+            (isAdmin() || (next.authorId == old.authorId && (
+              old.authorId == request.auth.uid ||
+              (fields.hasOnly(['reacts']) && next.reacts is list) ||
+              (fields.hasOnly(['comments']) && next.comments is list)
+            )));
+      }
+
       allow update: if signedIn() &&
         request.resource.data.circle == resource.data.circle &&
-        canAccessCircle(resource.data.circle) && (
-          ownVote() || (
-            changed().hasOnly(['pollClosed']) &&
-            'poll' in resource.data &&
-            request.resource.data.pollClosed is bool &&
-            (resource.data.authorId == request.auth.uid || isAdmin() ||
-              ownsCircle(resource.data.circle))
-          ) || (
-            !changed().hasAny(['poll', 'pollVotes', 'pollClosed']) && (
-              isAdmin() || (
-                request.resource.data.authorId == resource.data.authorId && (
-                  (resource.data.authorId == request.auth.uid &&
-                    request.resource.data.get('isPinned', false) == resource.data.get('isPinned', false)) ||
-                  (changed().hasOnly(['reacts']) &&
-                    request.resource.data.reacts is list) ||
-                  (changed().hasOnly(['comments']) &&
-                    request.resource.data.comments is list)
-                )
-              )
-            )
-          )
-        );
+        canAccessCircle(resource.data.circle) && validPostUpdate(changed());
 
       allow delete: if (
         isAdmin() &&
@@ -645,21 +675,44 @@ service cloud.firestore {
           request.resource.data.get('description', '').size() <= 400;
       }
 
+      function matchesFirst(series) {
+        let first = getAfter(/databases/$(database)/documents/events/$(series.first)).data;
+        return series.first != eventId && first.circle == request.resource.data.circle &&
+          first.createdBy == request.auth.uid && first.createdAt == request.time &&
+          first.series.index == 1 && first.series.repeat == series.repeat &&
+          first.series.total == series.total && !('sourcePollId' in request.resource.data);
+      }
+
+      function validSeries(series) {
+        return series.keys().hasOnly(['first','repeat','index','total']) &&
+          series.repeat in ['weekly','fortnightly','monthly'] &&
+          series.total is int && series.total >= 2 && series.total <= 12 &&
+          series.index is int && series.index >= 1 && series.index <= series.total &&
+          series.first is string && (series.index == 1 ? series.first == eventId : matchesFirst(series));
+      }
+
+      function validOrigin(data) {
+        return (!('series' in data) || validSeries(data.series)) &&
+          (!('sourcePollId' in data) || (
+            data.sourcePollId is string && data.createdAt == request.time &&
+            getAfter(/databases/$(database)/documents/posts/$(data.sourcePollId)).data.pollEventId == eventId));
+      }
+
       // Admins add events anywhere they can see. Members add them to any
       // circle they're in, with the same fields the app writes. Events for
       // All members stay with admins.
-      allow create: if (
+      allow create: if validOrigin(request.resource.data) && ((
         isAdmin() &&
         canAccessCircle(request.resource.data.circle)
       ) || (
         signedIn() &&
         request.resource.data.circle != 'all' &&
         inCircle(request.resource.data.circle) &&
-        request.resource.data.keys().hasOnly(['title', 'date', 'location', 'circle', 'description', 'createdBy', 'createdAt', 'rsvpCount']) &&
+        request.resource.data.keys().hasOnly(['title', 'date', 'location', 'circle', 'description', 'createdBy', 'createdAt', 'rsvpCount', 'series', 'sourcePollId']) &&
         request.resource.data.createdBy == request.auth.uid &&
         request.resource.data.rsvpCount == 0 &&
         validEventDetails()
-      );
+      ));
 
       // The person who added it, the circle's owner, or an admin.
       allow delete: if (
@@ -697,7 +750,7 @@ service cloud.firestore {
             (resource.data.get('createdBy', '') == request.auth.uid ||
               ownsCircle(resource.data.circle))
           ) ||
-          isAdmin()
+          (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['series','sourcePollId']))
         );
 
       match /rsvps/{userId} {

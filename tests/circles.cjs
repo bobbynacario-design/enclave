@@ -99,6 +99,12 @@ async function browserCheck(env) {
   let page;
   try {
     page = await browser.newPage({viewport:{width:1380,height:920}, serviceWorkers:'block'});
+    // Chrome treats the intercepted page as public. Grant only this demo origin
+    // access to the loopback Storage emulator on its separate port.
+    const cdp = await page.context().newCDPSession(page);
+    const {targetInfo} = await cdp.send('Target.getTargetInfo');
+    await cdp.send('Browser.setPermission',{origin:new URL(url).origin,permission:{name:'loopback-network'},
+      setting:'granted',browserContextId:targetInfo.browserContextId});
     page.setDefaultTimeout(12000);
     page.on('pageerror', e => errors.push(e.message));
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text().slice(0,650)); });
@@ -107,6 +113,7 @@ async function browserCheck(env) {
     await page.route('**/*', async route => {
       const u = new URL(route.request().url());
       const js = body => route.fulfill({body,contentType:'text/javascript', headers:{'Access-Control-Allow-Origin':'*'}});
+      if (u.hostname === host && Number(u.port) === storagePort) return route.continue();
       if (u.hostname === host && (u.pathname.startsWith('/google.firestore.') || u.pathname.startsWith('/v1/projects/demo-enclave/'))) return route.continue();
       if (u.hostname === 'www.gstatic.com') {
         const name = path.basename(u.pathname);
@@ -130,10 +137,14 @@ async function browserCheck(env) {
       if (u.pathname === '/firebase.js') return js(`
         import {initializeApp} from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-app.js';
         import {getFirestore,connectFirestoreEmulator} from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js';
-        export const db = getFirestore(initializeApp({projectId:'${projectId}',apiKey:'demo'}));
+        import {getStorage,connectStorageEmulator} from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-storage.js';
+        const app = initializeApp({projectId:'${projectId}',apiKey:'demo',storageBucket:'${projectId}.appspot.com'});
+        export const db = getFirestore(app);
+        export const storage = getStorage(app);
+        connectStorageEmulator(storage,'${host}',${storagePort},{mockUserToken:${JSON.stringify({...credentials,sub:member.uid})}});
         connectFirestoreEmulator(db,'${host}',${firestorePort},{mockUserToken:${JSON.stringify({...credentials,sub:member.uid})}});
         export const auth={currentUser:${JSON.stringify({...member,displayName:member.name,emailVerified:true})}},
-          functions={}, storage={},googleProvider={},messagingPromise=Promise.resolve({});
+          functions={},googleProvider={},messagingPromise=Promise.resolve({});
       `);
       if (u.pathname === '/') return route.fulfill({contentType:'text/html',body:fs.readFileSync(path.join(root,'index.html'),'utf8').replace("if ('serviceWorker' in navigator)", 'if (false)')});
       const file = path.join(root,u.pathname);
@@ -149,6 +160,13 @@ async function browserCheck(env) {
     const capture = async name => {
       if (process.env.ENCLAVE_SCREENSHOTS) await page.screenshot({path:path.join(process.env.ENCLAVE_SCREENSHOTS,name+'.png')});
     };
+    if (process.argv.includes('--phase2')) {
+      await page.setViewportSize({width:375,height:812});
+      await page.goto(url+'?page=feed&circle=trip');
+      await phaseTwo({env,page,find,click,checkWidth,capture});
+      assert.deepEqual(errors,[]);
+      return;
+    }
     await page.goto(url);
     await find('#homePosts .home-row').first().waitFor();
     await find('#homeEvents .home-row').first().waitFor();
@@ -323,6 +341,7 @@ async function browserCheck(env) {
     await click('[data-circle-action="unmute"]');
     await find('[data-circle-action="mute"]').waitFor();
     assert.deepEqual(await muted(),[]);
+    await phaseTwo({env,page,find,click,checkWidth,capture});
     await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({onboardingCompleted:false}));
     await page.goto(url+'?page=feed&circle=trip');
     await click('#onboardingSkip');
@@ -704,6 +723,94 @@ async function pollCheck({env, page, find, click, checkWidth, capture}) {
   assert.deepEqual((await post()).pollVotes.maya.choices,[2,1]);
   await page.keyboard.press('Escape');
   await env.withSecurityRulesDisabled(c => c.firestore().doc('posts/' + saved.id).delete());
+}
+
+async function phaseTwo({env,page,find,click,checkWidth,capture}) {
+  await click('[data-tab="threads"]');
+  await click('[data-new]');
+  await find('[name="title"]').fill('Where should we meet?');
+  await find('[name="caption"]').fill('Let’s plan a walk');
+  await click('.collection-form [type="submit"]');
+  await find('.post-card-target .post-topic').waitFor();
+  await find('.post-card-target [data-comment-input]').fill('Garden entrance');
+  await click('.post-card-target .post-comment-submit');
+  await find('.post-card-target .post-comments-list').getByText('Garden entrance').waitFor();
+  await click('.post-card-target [data-pin-post]');
+  await find('[data-announcement]').getByText('Where should we meet?').waitFor();
+  await checkWidth();
+  await capture('announcement');
+  await click('[data-tab="threads"]');
+  await find('.circle-collection [type=search]').fill('Garden entrance');
+  await find('.topic-row').getByText('Garden entrance').waitFor();
+  await checkWidth();
+  await capture('threads');
+  await click('.topic-row');
+  await find('.post-card-target .post-comments-list').getByText('Garden entrance').waitFor();
+  await click('.post-card-target [data-pin-post]');
+  await find('#circleAnnouncements').waitFor({state:'hidden'});
+  await click('[data-tab="albums"]');
+  await click('[data-new]');
+  await find('[name=title]').fill('Travel pictures');
+  for (let i = 0; i < 2; i++) {
+    if (i) await click('[data-add]');
+    await find('#photoFileInput').setInputFiles(path.join(root,'icon-192.png'));
+    await find('.photo-preview-thumb img').waitFor();
+    await click('.collection-form [type=submit]');
+    await find('.album-grid img').nth(i).waitFor();
+  }
+  assert.equal(await find('.album').count(),1);
+  await checkWidth();
+  await capture('album');
+  await click('[data-photo="0"]');
+  await find('#imageLightbox').waitFor();
+  await page.keyboard.press('Escape');
+  await env.withSecurityRulesDisabled(c => c.firestore().doc('posts/plan').set({
+    authorId:'maya',authorName:'Maya',circle:'trip',body:'Dinner date',timestamp:new Date(),
+    poll:{multiple:false,options:['Friday','Saturday']},pollVotes:{lee:{name:'Lee',choices:[1]},maya:{name:'Maya',choices:[0]}}
+  }));
+  await click('[data-tab="feed"]');
+  await click('[data-plan-poll="plan"]');
+  await find('#pollWinner').waitFor();
+  assert.ok(await find('#inlineEvCircle').isDisabled());
+  assert.equal(await find('#inlineEvCircle').inputValue(),'trip');
+  assert.equal(await find('#pollWinner').inputValue(),'');
+  await find('#pollWinner').selectOption('1');
+  assert.ok((await find('#inlineEvDesc').inputValue()).includes('Saturday'));
+  await find('#inlineEvLocation').fill('Market');
+  await click('#inlineEvDateTrigger');
+  await click('[data-calendar-nav=next]');
+  await find('[data-calendar-date]').nth(12).click();
+  await find('#repeatEvent').selectOption('weekly');
+  await find('#repeatCount').fill('3');
+  await checkWidth();
+  await capture('convert');
+  await click('#inlineEvSaveBtn');
+  await find('.event-card').getByText('Weekly · 3 of 3',{exact:false}).waitFor();
+  await capture('series');
+  await env.withSecurityRulesDisabled(async c => {
+    const db = c.firestore();
+    const p = (await db.doc('posts/plan').get()).data();
+    assert.ok(p.pollClosed && p.pollEventId && p.pollChoice === 1);
+    const snap = await db.collection('events').where('series.first','==',p.pollEventId).get();
+    assert.equal(snap.size,3);
+    assert.ok(snap.docs.every(d=>d.data().circle==='trip' && d.data().rsvpCount===0));
+  });
+  await click('[data-tab=feed]');
+  await click('[data-poll-event]');
+  await find('.event-card').getByText('Dinner date').first().waitFor();
+  await click('.mobile-nav [data-page=home]');
+  await click('#weeklyCatchup summary');
+  await find('#weekDetails').getByText('Where should we meet?').waitFor();
+  assert.ok(!(await find('#weekDetails').innerText()).includes('Outside your circles'));
+  await checkWidth();
+  await capture('catchup');
+  await click('#weekDetails [data-post=plan]');
+  await find('[data-post-id=plan].post-card-target').waitFor();
+  await click('[data-tab=albums]');
+  await find('.album').waitFor();
+  await click('.mobile-nav [data-page=home]');
+  await find('#homePosts .home-row').first().waitFor();
+  console.log('Circle albums, discussions, announcements, poll conversion, recurrence and weekly recap passed.');
 }
 
 async function testCircleLifecycle(env) {

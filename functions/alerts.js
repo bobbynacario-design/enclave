@@ -112,6 +112,31 @@ const cancelEvent = async (db, eventId, event, deletionId) => {
           actorName: "Enclave",
         });
   }
+  // Keep the poll linked to the next remaining date of a series. If the
+  // last date was cancelled, the organiser can plan again from the poll.
+  if (typeof event.sourcePollId === "string" && event.sourcePollId &&
+      !event.sourcePollId.includes("/")) {
+    const post = db.collection("posts").doc(event.sourcePollId);
+    const remaining = event.series ? await db.collection("events")
+        .where("series.first", "==", event.series.first).get() : null;
+    const candidates = remaining ? remaining.docs.filter((d) =>
+      d.data().circle === event.circle &&
+      d.data().createdBy === event.createdBy)
+        .sort((a, b) => toMillis(a.data().date) - toMillis(b.data().date)) : [];
+    await db.runTransaction(async (tx) => {
+      const poll = await tx.get(post);
+      if (!poll.exists || poll.data().circle !== event.circle ||
+          poll.data().pollEventId !== eventId) return;
+      for (const candidate of candidates) {
+        if (!(await tx.get(candidate.ref)).exists) continue;
+        tx.update(candidate.ref, {sourcePollId: post.id});
+        tx.update(post, {pollEventId: candidate.id});
+        return;
+      }
+      tx.update(post, {pollEventId: FieldValue.delete(),
+        pollChoice: FieldValue.delete()});
+    });
+  }
   await Promise.all(answers.docs.map((d) =>
     d.ref.delete({lastUpdateTime: d.updateTime})));
   return count;
@@ -136,10 +161,12 @@ const announcePost = async (db, postId, post) => {
     circleName(db, post.circle),
     loadAudience(db, post.circle, post.authorId),
   ]);
+  let action = post.poll ? " started a poll in " : " posted in ";
+  if (post.kind === "album") action = " shared photos in ";
+  if (post.kind === "discussion") action = " started a discussion in ";
   return send(db, "post_" + postId, audience.listening, {
     type: "circle-post",
-    message: audience.actorName +
-      (post.poll ? " started a poll in " : " posted in ") + name + ".",
+    message: audience.actorName + action + name + ".",
     link: {page: "feed", params: {circle: post.circle, postId: postId}},
     actorId: post.authorId,
     actorName: audience.actorName,
@@ -157,6 +184,8 @@ const announcePost = async (db, postId, post) => {
 const announceEvent = async (db, eventId, event) => {
   const starts = toMillis(event.date);
   if (!event.circle || !(starts > Date.now())) return 0;
+  if (event.series && event.series.index > 1) return 0;
+  const series = event.series ? " · " + event.series.total + " dates" : "";
   const [name, audience] = await Promise.all([
     circleName(db, event.circle),
     loadAudience(db, event.circle, event.createdBy),
@@ -165,7 +194,7 @@ const announceEvent = async (db, eventId, event) => {
     type: "circle-event",
     message: audience.actorName + " added \"" +
       String(event.title || "an event") + "\" to " + name + ": " +
-      manilaTime(starts) + ".",
+      manilaTime(starts) + series + ".",
     link: {page: "events", params: {circle: event.circle, eventId: eventId}},
     actorId: event.createdBy || "system",
     actorName: audience.actorName,

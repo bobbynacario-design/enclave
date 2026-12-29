@@ -15,6 +15,7 @@ import {
 
 import { ASSET_VERSION, VALID_PAGES } from '../util/constants.js';
 
+import { initCollectionPage } from '../pages/collections.js';
 import { initHome, initYou } from '../pages/home.js';
 import { escapeHTML } from '../util/escape.js';
 import { circleLabel, getVisibleCircles, listVisibleCircles } from '../util/circles.js';
@@ -40,7 +41,7 @@ import { initCirclesPage }       from '../pages/circles.js';
 window.enclaveGoPage = page => loadPage(page);
 window.enclaveGoCircle = circle => loadPage('feed', { circle });
 
-const roomPages = { feed: 'Posts', events: 'Events', resources: 'Resources', briefings: 'Briefings', circles: 'People' };
+const roomPages = { feed: 'Posts', threads: 'Discussions', events: 'Events', albums: 'Albums', resources: 'Resources', briefings: 'Briefings', circles: 'People' };
 let navigation = 0;
 
 function renderSectionNav(slot, page) {
@@ -110,6 +111,7 @@ export var applyURLState = function() {
   state.activeCircle = Object.hasOwn(roomPages, state.currentPage) && listVisibleCircles(state).includes(circle) ? circle : '';
   if (circle && circle !== 'all' && !state.activeCircle) state.currentPage = 'home';
 
+  if (['threads','albums'].includes(state.currentPage) && !state.activeCircle) state.currentPage = 'circles';
   if (state.currentPage === 'projects') {
     var projectId = params.get('projectId');
     if (projectId) {
@@ -207,6 +209,7 @@ export var loadPage = function(page, pageParams) {
   if (!Object.hasOwn(VALID_PAGES, page)) page = 'home';
   if (params.circle && params.circle !== 'all' && !listVisibleCircles(state).includes(params.circle)) page = 'home';
   state.activeCircle = Object.hasOwn(roomPages, page) && params.circle && params.circle !== 'all' ? params.circle : '';
+  if (['threads','albums'].includes(page) && !state.activeCircle) page = 'circles';
   if (page === 'feed') {
     feedState.filter = state.activeCircle || (params.view === 'saved' ? 'saved' : 'all');
     feedState.targetPostId = params.postId || '';
@@ -267,12 +270,13 @@ export var loadPage = function(page, pageParams) {
     // Page-specific init
     if (page === 'feed')          initFeedPage();
     if (page === 'members')       initMembersPage();
-    if (page === 'events')        initEventsPage();
+    if (page === 'events')        initEventsPage(params.fromPoll);
+    if (page === 'threads' || page === 'albums') shellState.unsubscribeHome = initCollectionPage(page);
     if (page === 'admin')         initAdminPage();
     if (page === 'messages')      initMessagesPage();
     if (page === 'projects')      initProjectsPage();
     if (page === 'resources')     initResourcesPage();
-    if (page === 'briefings')     initBriefingsPage();
+    if (page === 'briefings')     initBriefingsPage(params.edition);
     if (page === 'notifications') initNotificationsPage();
     if (page === 'circles')       initCirclesPage();
   }).catch(function(err) {

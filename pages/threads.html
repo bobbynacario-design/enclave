@@ -1,0 +1,13 @@
+<section class="circle-collection">
+  <header class="collection-heading"><div><h2>Discussions</h2><p>Start a topic or pick up where your circle left off.</p></div>
+    <button class="btn btn-primary" data-new>New discussion</button>
+  </header>
+  <form hidden class="card collection-form">
+    <label>Topic<input class="edit-input" name="title" maxlength="100" required placeholder="Where should we meet?"></label>
+    <label>Opening message<textarea rows="3" name="caption" maxlength="2000" class="edit-input" required></textarea></label>
+    <div class="collection-actions"><button class="btn btn-primary" type="submit">Start discussion</button>
+      <button class="btn btn-ghost" type="button" data-cancel>Cancel</button></div>
+  </form>
+  <input class="edit-input" type="search" placeholder="Search topics and replies" aria-label="Search discussions">
+  <div data-entries>Loading topics…</div>
+</section>

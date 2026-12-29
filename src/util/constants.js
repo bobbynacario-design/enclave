@@ -1,4 +1,4 @@
-export const ASSET_VERSION = 'v183';
+export const ASSET_VERSION = 'v184';
 
 // The three original circles, owned by the owner-admin. Admins can assign
 // these directly; every other circle is created and managed by its members
@@ -30,6 +30,8 @@ export const VALID_PAGES = {
   resources: true,
   briefings: true,
   notifications: true,
+  albums:    true,
+  threads:   true,
   circles:   true
 };
 

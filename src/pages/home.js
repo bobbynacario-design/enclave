@@ -116,6 +116,61 @@ function initAlertsCard(view) {
   refresh();
 }
 
+// Rolling seven-day recap. No new data is collected and no email is sent.
+function watchWeek(view, circles, now) {
+  const panel = view.querySelector('#weekDetails');
+  const label = view.querySelector('#weekLabel');
+  const start = Timestamp.fromMillis(now.getTime() - 7 * 86400000);
+  const end = Timestamp.fromMillis(now.getTime() + 7 * 86400000);
+  const groups = new Map();
+  const queries = [
+    ['posts','timestamp','desc'], ['briefings','publishedAt','desc'], ['events','date','asc']
+  ];
+  function render() {
+    if (groups.size < queries.length) return;
+    const rows = new Map();
+    for (const [name] of queries) {
+      for (const d of groups.get(name)) {
+        const item = d.data();
+        if (!rows.has(item.circle)) rows.set(item.circle, []);
+        const bucket = rows.get(item.circle);
+        if (name === 'events') {
+          bucket.push(actionRow('events','event',d.id,item.title,
+            item.date.toDate().toLocaleString(undefined,{weekday:'short',hour:'numeric',minute:'2-digit'}),'Plan',item.circle));
+        } else if (name === 'briefings') {
+          bucket.push(actionRow('briefings','edition',d.id,item.date || 'Briefing','Briefing','Read',item.circle));
+        } else {
+          const kind = item.poll ? 'Poll' : item.kind === 'discussion' ? 'Discussion' : item.kind === 'album' ? 'Album' : 'Post';
+          bucket.push(actionRow('feed','post',d.id,String(item.topic || item.albumName || item.body || 'Shared photos').slice(0,90),
+            kind + ' · ' + (item.authorName || 'Member'), pollStatus(item) || 'Read',item.circle));
+        }
+      }
+    }
+    const total = groups.get('posts').length + groups.get('briefings').length;
+    const plans = groups.get('events').length;
+    label.textContent = total + (total === 1 ? ' update' : ' updates') + ' this week · ' +
+      plans + (plans === 1 ? ' plan' : ' plans') + ' ahead';
+    panel.innerHTML = rows.size ? '<p class="form-help">Posts and briefings from the last 7 days, plus plans for the next 7.</p>' +
+      [...rows.entries()].map(([room, items]) => '<h3>' + escapeHTML(audience(room)) +
+        '</h3><div class="home-list">' + items.join('') + '</div>').join('') :
+      '<p class="home-empty">No updates this week or plans in the next seven days.</p>';
+  }
+  const stops = queries.map(([name,field,direction]) => {
+    const dates = name === 'events' ? [where(field,'>=',Timestamp.fromDate(now)), where(field,'<',end)] :
+      [where(field,'>=',start)];
+    return onSnapshot(query(collection(db,name),where('circle','in',circles), ...dates,orderBy(field,direction)), snap => {
+      groups.set(name,snap.docs);
+      render();
+    }, error => {
+      logError('Weekly catch-up unavailable',error);
+      groups.delete(name);
+      label.textContent = 'Refresh to retry';
+      panel.innerHTML = '<button class="btn btn-ghost" data-go="home">Reload Home</button>';
+    });
+  });
+  return () => stops.forEach(stop => stop());
+}
+
 export function initHome() {
   const view = document.querySelector('.home-view');
   const now = new Date();
@@ -146,12 +201,13 @@ export function initHome() {
       circlesState.openCreate = true;
       loadPage('circles');
     } else {
-      loadPage(go, { circle: room, postId: post, eventId, peer: button.dataset.peer });
+      loadPage(go, { circle: room, postId: post, eventId, peer: button.dataset.peer, edition:button.dataset.edition });
     }
   });
 
   const uid = state.user.uid;
   const circles = getVisibleCircles(state);
+  const stopWeek = watchWeek(view,circles,now);
   const scoped = name => query(collection(db, name), where('circle','in',circles));
   const failed = selector => error => {
     logError('Home section unavailable', error);
@@ -224,7 +280,7 @@ export function initHome() {
     invitations.hidden = true;
     logError('Project invitations unavailable', error);
   });
-  return () => { stopPosts(); stopPolls(); stopEvents(); clearAnswers(); stopInvites(); };
+  return () => { stopWeek(); stopPosts(); stopPolls(); stopEvents(); clearAnswers(); stopInvites(); };
 }
 
 export function initYou() {

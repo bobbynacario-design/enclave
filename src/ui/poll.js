@@ -5,6 +5,7 @@
 
 import {
   doc,
+  getDoc,
   updateDoc,
   runTransaction,
   deleteField,
@@ -13,6 +14,8 @@ import {
 import { db } from '../../firebase.js';
 import { state } from '../state.js';
 import { escapeHTML, escapeAttr } from '../util/escape.js';
+import { results } from '../util/planning.js';
+import { loadPage } from '../util/shell-bridge.js';
 import { isCircleOwner } from '../util/circles.js';
 import { logError } from '../util/log.js';
 import { showToast } from './toast.js';
@@ -146,16 +149,22 @@ export const renderPoll = function(post) {
   const canClose = state.user && (post.authorId === state.user.uid ||
     state.isAdmin || isCircleOwner(post.circle, state));
 
+  const canPlan = canClose && (post.circle !== 'all' || state.isAdmin);
+  const plan = post.pollEventId
+    ? '<button class="btn btn-ghost" data-poll-event="' + escapeAttr(post.pollEventId) + '" data-room="' + escapeAttr(post.circle) + '">View event →</button>'
+    : canPlan && results(post).length
+      ? '<button class="btn btn-ghost" data-plan-poll="' + id + '">Create event from poll</button>' : '';
   return '<div class="poll' + (poll.multiple ? ' poll-multiple' : '') + '" role="group" aria-label="Poll">' +
     options +
     '<div class="poll-footer"><span>' +
       (closed ? 'Poll closed' : poll.multiple ? 'Pick any that work' : 'Pick one') + ' &middot; ' +
       votes.length + (votes.length === 1 ? ' person' : ' people') + ' voted</span>' +
-      (canClose
+      (canClose && !post.pollEventId
         ? '<button type="button" class="poll-close" data-poll-close="' + id + '">' +
             (closed ? 'Reopen poll' : 'Close poll') + '</button>'
         : '') +
     '</div>' +
+    (post.pollEventId ? '<p class="form-help">Selected · ' + escapeHTML(poll.options[post.pollChoice]) + '</p>' : '') + plan +
   '</div>';
 };
 
@@ -189,6 +198,29 @@ const saving = {};
 
 // Wires the polls inside `root`. `onSaved(postId, post)` gets the result.
 export const wirePolls = function(root, onSaved) {
+  root.querySelectorAll('[data-plan-poll],[data-poll-event]').forEach(btn => {
+    btn.onclick = async () => {
+      const navigate = params => {
+        if (btn.closest('#profileModal')) document.querySelector('[data-action="close-profile"]')?.click();
+        loadPage('events',params);
+      };
+      if (btn.dataset.pollEvent) {
+        navigate({circle:btn.dataset.room,eventId:btn.dataset.pollEvent});
+      } else {
+        btn.disabled = true;
+        try {
+          const snap = await getDoc(doc(db,'posts',btn.dataset.planPoll));
+          if (!btn.isConnected) return;
+          if (!snap.exists()) return showToast('This poll is no longer available.', 'info');
+          const post = snap.data();
+          if (post.pollEventId) navigate({circle:post.circle,eventId:post.pollEventId});
+          else if (!results(post).length) showToast('This poll has no votes yet.', 'info');
+          else navigate({circle:post.circle,fromPoll:{...post,id:snap.id}});
+        } catch (error) { showToast('Could not open that poll.', 'error'); }
+        finally { btn.disabled = false; }
+      }
+    };
+  });
   root.querySelectorAll('[data-poll-choice]').forEach(function(btn) {
     btn.addEventListener('click', function() {
       const postId = btn.dataset.pollPost;

@@ -3,7 +3,6 @@ import {
   doc,
   getDoc,
   collection,
-  addDoc,
   updateDoc,
   deleteDoc,
   getDocs,
@@ -15,6 +14,8 @@ import {
   limit,
   runTransaction
 } from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js';
+import { results, occurrences, frequencies } from '../util/planning.js';
+import { loadPage } from '../util/shell-bridge.js';
 import { db } from '../../firebase.js';
 
 // App state
@@ -242,6 +243,8 @@ const bindDatePickerField = function(inputId) {
   popover.addEventListener('click', function(e) {
     var navBtn = e.target.closest('[data-calendar-nav]');
     if (navBtn) {
+      // Redrawing detaches the clicked button before the outside-click check.
+      e.stopPropagation();
       if (navBtn.dataset.calendarNav === 'prev') {
         field.viewMonth -= 1;
         if (field.viewMonth < 0) {
@@ -354,7 +357,7 @@ export const loadPanelEvents = function() {
 };
 
 // ─── Events: init ────────────────────────────────────────────────────────────
-export const initEventsPage = function() {
+export const initEventsPage = function(fromPoll) {
   eventsView = 'upcoming';
   eventsCircleFilter = state.activeCircle || 'all';
   eventsState.upcoming = [];
@@ -370,7 +373,7 @@ export const initEventsPage = function() {
   }
 
   if (canCreateEvents()) {
-    renderInlineEventComposer();
+    renderInlineEventComposer(fromPoll);
   }
 
   wireEventDiscovery();
@@ -443,7 +446,7 @@ const wireEventDiscovery = function() {
     circleSelect.onchange = function() {
       eventsCircleFilter = circleSelect.value;
       const target = document.getElementById('inlineEvCircle');
-      if (target) target.value = eventCircleIds(state).includes(eventsCircleFilter) && eventsCircleFilter !== 'all' ? eventsCircleFilter : '';
+      if (target && !target.disabled) target.value = eventCircleIds(state).includes(eventsCircleFilter) && eventsCircleFilter !== 'all' ? eventsCircleFilter : '';
       renderEventsList();
     };
   }
@@ -866,6 +869,9 @@ const renderEventCard = function(ev, opts) {
             '<div>' +
               '<div class="event-title">' + titleEsc + '</div>' +
               statusHtml +
+              (ev.series && Object.hasOwn(frequencies,ev.series.repeat)
+                ? '<div class="series-meta">' + frequencies[ev.series.repeat] + ' · ' + Number(ev.series.index) + ' of ' + Number(ev.series.total) + ' · Changes apply to this date only</div>' : '') +
+              (ev.sourcePollId ? '<a class="series-meta" href="?page=feed&amp;circle=' + encodeURIComponent(ev.circle) + '&amp;postId=' + encodeURIComponent(ev.sourcePollId) + '">View original poll →</a>' : '') +
             '</div>' +
             '<span class="event-circle-pill">' + circleLbl + '</span>' +
           '</div>' +
@@ -1154,43 +1160,73 @@ const saveEventEdit = function(eventId, original) {
   });
 };
 
-const renderInlineEventComposer = function() {
+const renderInlineEventComposer = function(fromPoll) {
   var composer = document.getElementById('eventAdminComposer');
   if (!composer) return;
 
   var tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  var defaultDate = tomorrow.toISOString().slice(0, 10);
+  const defaultDate = fromPoll ? '' : formatDateValue(tomorrow);
+  const leaders = fromPoll ? results(fromPoll) : [];
+  const pollIntro = fromPoll ? '<div class="plan-result">' +
+    '<label for="pollWinner">' + (leaders.length > 1 ? 'Tied result · choose an option' : 'Winning option') + '</label>' +
+    '<select class="edit-input" id="pollWinner">' +
+    (leaders.length > 1 ? '<option value="">Choose a winner</option>' : '') +
+    leaders.map(o => '<option value="' + o.index + '">' + escapeHTML(o.label) + ' · ' + o.count +
+      (o.count === 1 ? ' vote' : ' votes') + '</option>').join('') +
+    '</select><p class="form-help">Confirm the date, time and location. Creating this event closes the poll. Voters still need to RSVP.</p>' +
+    '<button class="btn btn-ghost" id="backToPoll">Back to poll</button></div>' : '';
 
   composer.innerHTML =
     '<div class="card">' +
       '<div class="page-header-row">' +
         '<div>' +
-          '<h2 class="profile-name">Create Event</h2>' +
+          '<h2 class="profile-name">' + (fromPoll ? 'Plan from poll' : 'Create Event') + '</h2>' +
           '<p class="text-muted">' + (state.isAdmin
             ? 'Add a new gathering to the enclave.'
             : 'Add a gathering to one of your circles. Only the people in it will see it.') + '</p>' +
         '</div>' +
       '</div>' +
-      renderEventFields('inlineEv', { title: '', date: defaultDate, time: '19:00', location: '', description: '' },
+      pollIntro +
+      renderEventFields('inlineEv', { title: fromPoll ? String(fromPoll.body).slice(0,80) : '', date: defaultDate, time: '19:00', location: '', description: '' },
         '<div class="profile-section">' +
           '<label class="profile-section-title" for="inlineEvCircle">Circle</label>' +
           '<select id="inlineEvCircle" class="edit-input">' + renderEventCircleOptions() + '</select>' +
         '</div>') +
+      '<div class="repeat-controls"><label>Repeat<select id="repeatEvent" class="edit-input">' +
+        '<option value="">Once</option><option value="weekly">Weekly</option><option value="fortnightly">Every two weeks</option><option value="monthly">Monthly</option></select></label>' +
+        '<label hidden id="repeatCountLabel">Number of dates<input id="repeatCount" type="number" class="edit-input" min="2" max="12" value="4"></label></div>' +
+      '<p class="form-help" id="repeatHelp" hidden>Includes the first date. Each date has its own RSVPs and can be edited or cancelled separately.</p>' +
       '<div class="edit-actions">' +
         '<button type="button" class="btn btn-primary" id="inlineEvSaveBtn">Create Event</button>' +
       '</div>' +
     '</div>';
 
-  // Direct onclick assignment — not addEventListener, not inline attribute.
-  // This is the single most reliable handler wiring in the DOM.
+  const frequency = document.getElementById('repeatEvent');
+  frequency.onchange = () => {
+    document.getElementById('repeatCountLabel').hidden = !frequency.value;
+    document.getElementById('repeatHelp').hidden = !frequency.value;
+  };
+  if (fromPoll) {
+    const audience = document.getElementById('inlineEvCircle');
+    audience.value = fromPoll.circle;
+    audience.disabled = true;
+    const winner = document.getElementById('pollWinner');
+    winner.onchange = () => {
+      const choice = leaders.find(o => String(o.index) === winner.value);
+      document.getElementById('inlineEvDesc').value = choice ? 'Poll choice · ' + choice.label : '';
+    };
+    winner.onchange();
+    document.getElementById('backToPoll').onclick = () => loadPage('feed',{circle:fromPoll.circle,postId:fromPoll.id});
+    composer.scrollIntoView({block:'start'});
+  }
   var btn = document.getElementById('inlineEvSaveBtn');
   if (btn) {
     btn.onclick = function() {
       btn.textContent = 'Working...';
       btn.disabled = true;
       setTimeout(function() {
-        handleInlineCreateEvent();
+        if (btn.isConnected) handleInlineCreateEvent(fromPoll);
       }, 0);
     };
   }
@@ -1198,16 +1234,14 @@ const renderInlineEventComposer = function() {
   bindDatePickerField('inlineEvDate');
 };
 
-const handleInlineCreateEvent = function() {
+const handleInlineCreateEvent = function(fromPoll) {
   if (!state.user) {
     showToast('Not signed in.', 'error');
     return;
   }
 
-  var titleEl    = document.getElementById('inlineEvTitle');
-  var locationEl = document.getElementById('inlineEvLocation');
   var circleEl   = document.getElementById('inlineEvCircle');
-  var descEl     = document.getElementById('inlineEvDesc');
+
   var saveBtn    = document.getElementById('inlineEvSaveBtn');
 
   // The page changed before the click was handled.
@@ -1226,6 +1260,12 @@ const handleInlineCreateEvent = function() {
     resetBtn();
     return;
   }
+  const winner = document.getElementById('pollWinner')?.value;
+  if (fromPoll && (!winner || circle !== fromPoll.circle)) {
+    showToast('Choose a winning option in the original circle.', 'error');
+    resetBtn();
+    return;
+  }
   var values = readEventFields('inlineEv');
   if (!values) {
     resetBtn();
@@ -1241,39 +1281,50 @@ const handleInlineCreateEvent = function() {
     resetBtn();
     return;
   }
-  addDoc(collection(db, 'events'), {
-    title:       values.title,
-    date:        Timestamp.fromDate(values.startsAt),
-    location:    values.location,
-    circle:      circle,
-    description: values.description,
-    createdBy:   state.user.uid,
-    createdAt:   serverTimestamp(),
-    rsvpCount:   0
-  }).then(function(ref) {
+  const repeat = document.getElementById('repeatEvent').value;
+  const count = Number(document.getElementById('repeatCount').value);
+  let dates;
+  try {
+    dates = occurrences(values.startsAt, repeat, count);
+    if ((repeat || fromPoll) && dates[0].getTime() <= Date.now()) throw new Error('Choose a future date and time.');
+  } catch (err) {
+    showToast(err.message, 'error');
+    resetBtn();
+    return;
+  }
+  const uid = state.user.uid;
+  const refs = dates.map(() => doc(collection(db,'events')));
+  const first = refs[0].id;
+  runTransaction(db, async tx => {
+    if (fromPoll) {
+      const postRef = doc(db,'posts',fromPoll.id);
+      const snap = await tx.get(postRef);
+      const latest = snap.data();
+      if (!latest?.poll || latest.circle !== circle || latest.pollEventId) {
+        throw new Error('This poll is unavailable or already has an event. Return to the poll.');
+      }
+      const current = results(latest);
+      if (JSON.stringify(current) !== JSON.stringify(results(fromPoll)) ||
+          !current.some(o => String(o.index) === winner)) {
+        throw new Error('The poll result changed. Return to the poll and review the votes.');
+      }
+      tx.update(postRef,{pollClosed:true,pollEventId:first,pollChoice:Number(winner)});
+    }
+    dates.forEach((date,i) => tx.set(refs[i], {
+      title:values.title, date:Timestamp.fromDate(date), location:values.location,
+      circle, description:values.description, createdBy:uid, createdAt:serverTimestamp(), rsvpCount:0,
+      ...(repeat ? {series:{first,repeat,total:dates.length,index:i+1}} : {}),
+      ...(fromPoll && !i ? {sourcePollId:fromPoll.id} : {})
+    }));
+  }).then(() => {
+    if (!saveBtn.isConnected) return;
     loadPanelEvents();
-    titleEl.value = '';
-    locationEl.value = '';
-    descEl.value = '';
-    circleEl.selectedIndex = 0;
-    if (saveBtn) {
-      saveBtn.disabled = false;
-      saveBtn.textContent = 'Create Event';
-    }
-    loadEvents();
-  }).catch(function(err) {
+    showToast(repeat ? dates.length + ' events created.' : 'Event created.', 'success');
+    loadPage('events',{circle:state.activeCircle, eventId:first});
+  }).catch(err => {
     logError('Failed to create event', err);
-    var msg;
-    if (err.code === 'permission-denied') {
-      msg = 'You can only add events to circles you\'re in. If you just left or were removed from this circle, reload the page.';
-    } else {
-      msg = 'Failed to create event. Please try again or check the browser console for details.';
-    }
-    showNoticeModal('Create event failed', msg);
-    if (saveBtn) {
-      saveBtn.disabled = false;
-      saveBtn.textContent = 'Create Event';
-    }
+    showNoticeModal('Create event failed', err.code ? 'Check your circle access and try again.' : err.message);
+    resetBtn();
   });
 };
 

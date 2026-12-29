@@ -143,6 +143,16 @@ are sendNotificationPush, announcePost, announceEvent, announceEventChange,
 eventReminders and announceEventCancellation. The cancellation trigger retries
 failed invocations with a stable notification ID for each recipient.
 
+## Phase 2 (v184)
+
+- From a poll with votes, the author, circle owner or an admin can plan an event. All-member events require an admin. Choose between tied leaders and confirm the date, time and place. Saving rechecks the result, links the event and closes voting in one transaction. Voting never sends an RSVP.
+- Schedule 2–12 weekly, fortnightly or monthly dates. Short months use their last day before returning to the original day. Members receive one creation alert for the series. Each date has independent edits, RSVPs, reminders and cancellation. Cancelling the linked date moves the poll link to the earliest remaining date. With no dates left the poll stays closed and can be used again.
+- Circle owners and admins can pin posts as announcements. Discussions are searchable by topic, message, author and reply, ordered by most recent activity.
+- Albums group contributions by name within a circle, ignoring case. Each upload creates one post of up to four photos. Delete the post to remove that contribution. Anyone with a copied download URL can open the image.
+- Home includes a rolling in-app catch-up by audience for the past seven days of posts and briefings and the next seven days of events. Email preferences are unchanged.
+
+Deploy Firestore rules and the announcePost, announceEvent and announceEventCancellation functions before publishing the client. Existing indexes and Storage rules support these features.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.

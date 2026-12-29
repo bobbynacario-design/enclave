@@ -483,8 +483,8 @@ const markBriefingsRead = function() {
   }
 };
 
-export const initBriefingsPage = function() {
-  selectedBriefingId = '';
+export const initBriefingsPage = function(edition) {
+  selectedBriefingId = edition || '';
   briefingTopicFilter = 'all';
   briefingSearch = '';
 

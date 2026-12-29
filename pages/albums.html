@@ -1,0 +1,18 @@
+<section class="circle-collection">
+  <header class="collection-heading"><div><h2>Shared albums</h2><p>Collect photos together. Each upload is also a post in this circle.</p></div>
+    <button class="btn btn-primary" data-new>New album</button>
+  </header>
+  <form hidden class="card collection-form">
+    <label>Album name<input class="edit-input" name="title" maxlength="60" required placeholder="Weekend away"></label>
+    <label>Caption (optional)<input class="edit-input" name="caption" maxlength="300"></label>
+    <input hidden type="file" id="photoFileInput" multiple accept="image/*">
+    <div class="photo-preview" id="photoAttachmentPreview" hidden></div>
+    <div class="collection-actions">
+      <button class="btn btn-ghost" id="photoAttachBtn" type="button">Choose photos</button>
+      <button class="btn btn-primary" type="submit">Share photos</button>
+      <button class="btn btn-ghost" type="button" data-cancel>Cancel</button>
+    </div>
+    <p class="form-help">Up to four images per upload. Everyone in this circle can contribute. Photo links can be shared outside Enclave.</p>
+  </form>
+  <div data-entries>Loading albums…</div>
+</section>

@@ -19,6 +19,15 @@ const people = {
 };
 
 async function run() {
+  const {occurrences,results} = await import('../src/util/planning.js');
+  const start = new Date(2028,0,31,19);
+  assert.deepEqual(occurrences(start,'monthly',4).map(d=>d.getDate()),[31,29,31,30]);
+  assert.equal(occurrences(start,'fortnightly',2)[1].getDate(),14);
+  for (const n of [1,13,2.5]) assert.throws(()=>occurrences(start,'weekly',n));
+  const tally = {poll:{options:['Friday','Saturday']},pollVotes:{}};
+  assert.deepEqual(results(tally),[]);
+  tally.pollVotes={a:{choices:[1,1]},b:{choices:[0,1]}};
+  assert.deepEqual(results(tally),[{label:'Saturday',index:1,count:2}]);
   const env = await initializeTestEnvironment({
     projectId: 'demo-enclave-polls',
     firestore: { host: '127.0.0.1', port: 18391, rules: fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8') }
@@ -93,6 +102,19 @@ async function run() {
     }
     await assertFails(ana.doc('posts/plain').update({ poll: poll(['Fri', 'Sat']) }));
 
+    const topic = post('ben','trip',null,{kind:'discussion',topic:'Weekend'});
+    await ben.doc('posts/topic').set(topic);
+    await assertFails(ben.doc('posts/topic').update({isPinned:true}));
+    await cleo.doc('posts/topic').update({isPinned:true});
+    await assertFails(ben.doc('posts/invalid').set({...topic,circle:'all'}));
+    await assertFails(ben.doc('posts/invalid').set({...topic,topic:''}));
+    const album = post('ben','trip',null,{kind:'album',albumName:'Weekend',images:[]});
+    await assertFails(ben.doc('posts/invalid').set(album));
+    album.images = [0,1,2,3].map(i=>({url:'https://example.test/image',path:'post-images/ben/trip/'+i+'.jpg'}));
+    await ben.doc('posts/photos').set(album);
+    await assertFails(ben.doc('posts/invalid').set({...album,circle:'family'}));
+    await assertFails(ben.doc('posts/photos').update({images:[]}));
+
     // Closing and reopening
     await assertFails(ben.doc('posts/one').update({ pollClosed: true }));
     await assertFails(ana.doc('posts/one').update({ pollClosed: 'yes' }));
@@ -117,6 +139,26 @@ async function run() {
       await assertFails(ben.doc('posts/' + id).update({ body: 'Not mine' }));
       await assertFails(ana.doc('posts/' + id).update({ circle: 'all' }));
     }
+    // A poll link and its event are atomic, unique and scoped to the same audience.
+    const link = (db, user, id, circle='family', total=1) => {
+      const batch = db.batch();
+      batch.update(db.doc('posts/one'),{pollClosed:true,pollChoice:0,pollEventId:id});
+      for (let i=0;i<total;i++) batch.set(db.doc('events/'+(i ? id+i : id)),{
+        title:'Dinner',date:new Date(),location:'Cafe',circle,createdBy:user,
+        createdAt:firebase.firestore.FieldValue.serverTimestamp(),rsvpCount:0,
+        ...(!i && {sourcePollId:'one'}),
+        ...(total>1 && {series:{index:i+1,repeat:'weekly',total,first:id}})
+      });
+      return batch.commit();
+    };
+    await assertFails(ana.doc('posts/one').update({pollClosed:true,pollChoice:0,pollEventId:'absent'}));
+    await assertFails(link(ben,'ben','other'));
+    await assertFails(link(dev,'dev','wrongcircle','all'));
+    await assertFails(link(ana,'ana','long','family',13));
+    await link(ana,'ana','series','family',12);
+    await assertFails(link(ana,'ana','duplicate'));
+    await assertFails(ana.doc('posts/one').update({pollClosed:false}));
+    await assertFails(ben.doc('posts/one').update(vote('ben',1)));
     await ana.doc('posts/one').delete();
     console.log('Poll permission checks passed.');
   } finally { await env.cleanup(); }

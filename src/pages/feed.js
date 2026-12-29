@@ -388,7 +388,36 @@ var subscribeFeed = function() {
     limit(FEED_PAGE_SIZE)
   );
 
-  feedState.unsubscribe = onSnapshot(q, function(snap) {
+  const stops = [];
+  feedState.unsubscribe = () => stops.forEach(stop => stop());
+  const circle = state.activeCircle;
+  const announcements = document.getElementById('circleAnnouncements');
+  if (circle) {
+    stops.push(onSnapshot(query(collection(db,'posts'),where('circle','==',circle),where('isPinned','==',true)), snap => {
+      announcements.hidden = snap.empty;
+      announcements.querySelector('.home-list').innerHTML = snap.docs.map(d => {
+        const p = d.data();
+        return '<button class="home-row" data-announcement="' + escapeAttr(d.id) + '"><span><strong>' +
+          escapeHTML(String(p.topic || p.body || p.fileName || 'Photo post').slice(0,160)) +
+          '</strong><small>' + escapeHTML(p.authorName || 'Member') + '</small></span><span class="home-rsvp">Open →</span></button>';
+      }).join('');
+    }, () => { announcements.hidden = true; }));
+    announcements.onclick = e => {
+      const id = e.target.closest('[data-announcement]')?.dataset.announcement;
+      if (id) loadPage('feed',{circle,postId:id});
+    };
+  }
+  // Open threads and announcements stay live even beyond the first feed page.
+  const target = feedState.targetPostId;
+  if (target) {
+    stops.push(onSnapshot(doc(db,'posts',target), snap => {
+      if (feedState.targetPostId !== target) return;
+      feedState.olderPosts = feedState.olderPosts.filter(p => p.id !== target);
+      if (snap.exists()) feedState.olderPosts.unshift({...snap.data(),id:snap.id});
+      renderFeedList();
+    }, () => showToast('This post is no longer available.', 'info')));
+  }
+  stops.push(onSnapshot(q, function(snap) {
     feedState.livePosts = [];
     snap.forEach(function(d) {
       var data = d.data();
@@ -418,7 +447,7 @@ var subscribeFeed = function() {
     logError('Feed subscribe error', err);
     var list = document.getElementById('feedList');
     if (list) list.innerHTML = '<div class="card"><p class="text-muted">Failed to load feed. Check Firestore rules.</p></div>';
-  });
+  }));
 };
 
 var getAllKnownFeedPosts = function() {
@@ -909,7 +938,7 @@ var renderPostCard = function(p, context) {
         '</svg>' +
       '</button>'
     : '';
-  var pinBtn = state.isAdmin
+  var pinBtn = context !== 'profile' && (state.isAdmin || isCircleOwner(p.circle, state))
     ? '<button class="post-action" data-pin-post="' + escapeAttr(p.id) + '" aria-label="' + (p.isPinned ? 'Unpin' : 'Pin') + '">' +
         '<svg class="post-action-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
           '<line x1="12" y1="17" x2="12" y2="22"></line>' +
@@ -925,7 +954,7 @@ var renderPostCard = function(p, context) {
           '<line x1="12" y1="17" x2="12" y2="22"></line>' +
           '<path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"></path>' +
         '</svg>' +
-        'Pinned' +
+        'Pinned announcement' +
       '</span>'
     : '';
 
@@ -943,6 +972,8 @@ var renderPostCard = function(p, context) {
           '</div>' +
         '</div>' +
       '</div>' +
+      (p.kind === 'discussion' ? '<h3 class="post-topic">' + escapeHTML(p.topic) + '</h3>' : '') +
+      (p.kind === 'album' ? '<a class="series-meta" href="?page=albums&amp;circle=' + encodeURIComponent(p.circle) + '">Album · ' + escapeHTML(p.albumName) + ' →</a>' : '') +
       '<div class="post-body">' + bodyEsc + '</div>' +
       renderPoll(p) +
       renderPostImages(p) +
@@ -1227,9 +1258,9 @@ var handleDeletePost = function(postId, authorId) {
 };
 
 var handlePinPost = function(postId) {
-  if (!postId || !state.isAdmin) return;
+  if (!postId) return;
   var post = getAllKnownFeedPosts().find(function(p) { return p.id === postId; });
-  if (!post) return;
+  if (!post || !(state.isAdmin || isCircleOwner(post.circle, state))) return;
   var newPinned = !post.isPinned;
   updateDoc(doc(db, 'posts', postId), { isPinned: newPinned }).then(function() {
     post.isPinned = newPinned;

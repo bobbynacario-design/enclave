@@ -288,7 +288,26 @@ async function checkAlerts() {
     assert.deepEqual(heard(await alerts()),['ana','ben']);
     assert.ok((await alerts()).every(a=>a.type==='event-cancelled' && !a.link.params.eventId));
     assert.equal((await ev.collection('rsvps').get()).size,0);
-    console.log('Circle alert checks passed.');
+    await reset();
+    const first = db.doc('events/week1');
+    const next = db.doc('events/week2');
+    const poll = db.doc('posts/converted');
+    const series = {repeat:'weekly',total:2,index:1,first:first.id};
+    await poll.set({circle:'family',pollEventId:first.id,pollClosed:true,pollChoice:0});
+    await first.set({...party,series,sourcePollId:poll.id});
+    await next.set({...party,series:{...series,index:2},date:inDays(10)});
+    const {announceEvent,cancelEvent} = require('../functions/alerts');
+    const firstData = (await first.get()).data();
+    assert.equal(await announceEvent(db,first.id,firstData),1);
+    assert.equal(await announceEvent(db,next.id,(await next.get()).data()),0);
+    await first.delete();
+    await cancelEvent(db,first.id,firstData,'deleted-first');
+    assert.equal((await poll.get()).data().pollEventId,next.id);
+    const last = (await next.get()).data();
+    await next.delete();
+    await cancelEvent(db,next.id,last,'deleted-last');
+    assert.equal((await poll.get()).data().pollEventId,undefined);
+    console.log('Circle alerts, series and cancelled poll links passed.');
   } finally { await deleteApp(getApp()); }
 }
 
