@@ -728,7 +728,13 @@ var loadMessageMembers = function() {
       return (a.name || a.email || '').localeCompare(b.name || b.email || '');
     });
 
+    if (state.currentPage !== 'messages') return;
     messagesState.members = members;
+    // Home may open a thread after the conversation snapshot already arrived.
+    if (messagesState.activePeerId && findMessageMember(messagesState.activePeerId)) {
+      openMessageThread(messagesState.activePeerId);
+      return;
+    }
 
     if (messagesState.activePeerId && !findMessageMember(messagesState.activePeerId)) {
       messagesState.activePeerId = null;

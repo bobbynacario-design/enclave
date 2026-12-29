@@ -7,6 +7,21 @@
       <button data-go="messages">Messages</button>
     </div>
   </header>
+  <section id="homeSetup" class="home-section" hidden>
+    <button class="home-row" data-go="setup"><strong>Finish setting up your profile</strong><span class="home-rsvp">Continue →</span></button>
+  </section>
+  <section class="home-section home-invites" hidden>
+    <div class="home-heading"><h2>Project invitations</h2></div>
+    <div id="homeInvites" class="home-list" aria-live="polite"></div>
+  </section>
+  <section id="homeActions" class="home-section" hidden>
+    <div class="home-heading"><h2>Needs your attention</h2></div>
+    <div class="home-list">
+      <div id="homeUnread"></div>
+      <div id="homeAnswers"></div>
+      <div id="homeVotes"></div>
+    </div>
+  </section>
   <section class="home-alerts" aria-labelledby="homeAlertsTitle" hidden>
     <div>
       <h2 id="homeAlertsTitle">Get alerts on this device</h2>
@@ -22,10 +37,6 @@
     </div>
     <button class="btn btn-ghost" type="button" data-alerts="no">No thanks</button>
     <button class="btn btn-primary" type="button" data-alerts="on">Turn on</button>
-  </section>
-  <section class="home-section home-invites" hidden>
-    <div class="home-heading"><h2>Project invitations</h2></div>
-    <div id="homeInvites" class="home-list" aria-live="polite"></div>
   </section>
   <section class="home-section">
     <div class="home-heading"><h2>Your circles</h2><button data-go="circles">Manage circles &rarr;</button></div>

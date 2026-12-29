@@ -486,9 +486,14 @@ var renderEditProfileForm = function(member) {
       '<div class="notifications-control">' +
         '<button type="button" id="notificationsToggleBtn" class="btn btn-ghost notifications-toggle-btn">Loading...</button>' +
         '<div class="form-help">' +
-          'Get pushes for new messages, comments, mentions, and more.' +
+          'Get alerts on this device.' +
         '</div>' +
       '</div>' +
+      '<label class="digest-toggle">' +
+        '<input type="checkbox" id="editPushPreview"' + (member.detailedPushPreviews === true ? ' checked' : '') + ' />' +
+        '<span>Show details in notification previews</span>' +
+      '</label>' +
+      '<p class="form-help">Off by default. When enabled, names, event times and places may appear on the lock screen of every device you use.</p>' +
     '</div>' +
     '<div class="profile-section">' +
       '<div class="profile-section-title">Email</div>' +
@@ -530,6 +535,7 @@ var renderEditProfileForm = function(member) {
         pushState = support;
         notifBtn.textContent = support === 'unsupported' ? 'Not supported in this browser'
           : support === 'denied' ? 'Permission denied (check browser settings)'
+          : support === 'unknown' ? 'Retry notification check'
           : support === 'on' ? 'Disable notifications'
           : 'Enable notifications';
         notifBtn.disabled = support === 'unsupported' || support === 'denied';
@@ -539,6 +545,7 @@ var renderEditProfileForm = function(member) {
     notifBtn.disabled = true;
     notifBtn.addEventListener('click', function() {
       notifBtn.disabled = true;
+      if (pushState === 'unknown') return showPushState();
       (pushState === 'on' ? disablePush() : enablePush()).then(showPushState);
     });
     showPushState();
@@ -570,6 +577,7 @@ var handleSaveProfile = function(uid) {
   var ref = doc(db, 'users', uid);
   var updates = {
     role:    newRole,
+    detailedPushPreviews: document.getElementById('editPushPreview').checked,
     bio:     newBio
   };
 
@@ -585,6 +593,7 @@ var handleSaveProfile = function(uid) {
     // Update local cache so UI reflects change without a full reload
     var member = membersState.members.find(function(m) { return m.uid === uid; });
     if (member) {
+      member.detailedPushPreviews = updates.detailedPushPreviews;
       member.role    = newRole;
       member.bio     = newBio;
       if (newCircles) {

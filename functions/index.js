@@ -15,6 +15,8 @@ const {getStorage} = require("firebase-admin/storage");
 const {buildDigest, seesCircle} = require("./digest");
 const {buildProjectInviteEmail} = require("./emails");
 const {
+  cancelEvent,
+  pushPreview,
   announcePost,
   announceEvent,
   announceEventChange,
@@ -551,6 +553,20 @@ exports.announceEventChange = onDocumentUpdated(
     },
 );
 
+exports.announceEventCancellation = onDocumentDeleted(
+    {
+      document: "events/{eventId}",
+      region: "asia-southeast1",
+      retry: true,
+    },
+    async (event) => {
+      if (!event.data) return;
+      const alerted = await cancelEvent(db, event.params.eventId,
+          event.data.data(), event.id);
+      logger.info("Event cancellation processed", {alerted: alerted});
+    },
+);
+
 exports.sendNotificationPush = onDocumentCreated(
     {
       document: "notifications/{notificationId}",
@@ -596,7 +612,7 @@ exports.sendNotificationPush = onDocumentCreated(
       const message = {
         notification: {
           title: "Enclave",
-          body: String(notif.message || "You have a new notification"),
+          body: pushPreview(userData, notif),
         },
         data: {
           type: String(notif.type || "general"),

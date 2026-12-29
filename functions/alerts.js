@@ -8,7 +8,6 @@
 const {FieldValue} = require("firebase-admin/firestore");
 const {seesCircle} = require("./digest");
 
-const BATCH_SIZE = 400;
 const ALREADY_EXISTS = 6;
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -72,24 +71,56 @@ const loadAudience = async (db, circle, actorId) => {
 // Writes one alert per person. Ids are fixed by `key`, so when a trigger is
 // delivered twice the second pass finds them there and nobody hears twice.
 const send = async (db, key, uids, alert) => {
-  for (let i = 0; i < uids.length; i += BATCH_SIZE) {
-    const batch = db.batch();
-    uids.slice(i, i + BATCH_SIZE).forEach((uid) => {
-      const ref = db.collection("notifications").doc(key + "_" + uid);
-      batch.create(ref, Object.assign({
-        recipientId: uid,
-        read: false,
-        createdAt: FieldValue.serverTimestamp(),
-      }, alert));
-    });
-    try {
-      await batch.commit();
-    } catch (err) {
+  if (!uids.length) return 0;
+  // A duplicate must never roll back a different recipient's first delivery.
+  const writer = db.bulkWriter();
+  const pending = uids.map((uid) => {
+    const ref = db.collection("notifications").doc(key + "_" + uid);
+    return writer.create(ref, Object.assign({
+      recipientId: uid,
+      read: false,
+      createdAt: FieldValue.serverTimestamp(),
+    }, alert)).then(() => 1, (err) => {
       if (err.code !== ALREADY_EXISTS) throw err;
-    }
-  }
-  return uids.length;
+      return 0;
+    });
+  });
+  const [results] = await Promise.all([Promise.all(pending), writer.close()]);
+  return results.reduce((sum, n) => sum + n, 0);
 };
+
+// Only future events need a cancellation notice. Never link to a deleted
+// item or notify former members. Cleanup runs after delivery for retries.
+const cancelEvent = async (db, eventId, event, deletionId) => {
+  const ref = db.collection("events").doc(eventId);
+  if ((await ref.get()).exists) return 0;
+  const answers = await ref.collection("rsvps").get();
+  let count = 0;
+  if (event.circle && toMillis(event.date) > Date.now()) {
+    const audience = await loadAudience(db, event.circle, "");
+    const involved = new Set([event.createdBy]);
+    answers.forEach((d) => {
+      if (d.data().going !== false) involved.add(d.id);
+    });
+    count = await send(db, "cancel_" + deletionId.replace(/\W/g, "-"),
+        audience.uids.filter((uid) => involved.has(uid)), {
+          type: "event-cancelled",
+          message: "Cancelled: " + String(event.title || "Event") +
+            " (" + manilaTime(toMillis(event.date)) + ").",
+          link: {page: "events", params: {circle: event.circle}},
+          actorId: "system",
+          actorName: "Enclave",
+        });
+  }
+  await Promise.all(answers.docs.map((d) =>
+    d.ref.delete({lastUpdateTime: d.updateTime})));
+  return count;
+};
+
+// Details stay inside Enclave unless this member explicitly opted in.
+const pushPreview = (user, notif) => user.detailedPushPreviews === true ?
+  String(notif.message || "New activity in Enclave") :
+  "Open Enclave to see your update.";
 
 /**
  * Alerts a circle to a new post. The post's text stays in the app.
@@ -273,6 +304,8 @@ const sendEventReminders = async (db) => {
 };
 
 module.exports = {
+  cancelEvent,
+  pushPreview,
   announcePost,
   announceEvent,
   announceEventChange,

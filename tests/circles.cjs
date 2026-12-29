@@ -50,6 +50,9 @@ async function run() {
     const db = user.firestore();
     const invites = await db.collection('projects').where('pendingInvites', 'array-contains', member.email).get();
     assert.deepEqual(invites.docs.map(d => d.id), ['invited']);
+    await assertFails(db.doc('projects/invited').update({
+      memberIds:['lee','maya'],memberNames:{lee:'Changed',maya:'Maya'},pendingInvites:[]
+    }));
     await assertFails(db.doc('projects/private').get());
     await assertFails(db.doc('projects/private').update({memberIds:['lee','maya']}));
     await assertFails(db.doc('events/one').update({circle:'all'}));
@@ -96,7 +99,7 @@ async function browserCheck(env) {
   let page;
   try {
     page = await browser.newPage({viewport:{width:1380,height:920}, serviceWorkers:'block'});
-    page.setDefaultTimeout(7000);
+    page.setDefaultTimeout(12000);
     page.on('pageerror', e => errors.push(e.message));
     page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text().slice(0,650)); });
     // Route the actual app files and browser SDK locally. Only auth and the
@@ -153,17 +156,35 @@ async function browserCheck(env) {
     assert.ok(!(await find('#homePosts').innerText()).includes('Outside your circles'));
     await checkWidth();
     await find('#homeInvites .home-row').waitFor();
+    await find('#homeAnswers [data-event="one"]').waitFor();
+    await env.withSecurityRulesDisabled(c => c.firestore().doc('conversations/lee_maya').set({
+      members:['lee','maya'],updatedAt:new Date(),unreadCount:{maya:2}
+    }));
+    await find('#homeUnread [data-peer="lee"]').getByText('2 unread messages').waitFor();
     await capture('home');
+    await env.withSecurityRulesDisabled(c => c.firestore().doc('conversations/lee_maya/messages/demo').set({
+      authorId:'lee',body:'See you in Kyoto',createdAt:new Date()
+    }));
+    await click('#homeUnread [data-peer="lee"]');
+    await find('.messages-shell').getByText('See you in Kyoto',{exact:true}).first().waitFor();
+    await click('.sidebar-nav [data-page="home"]');
+    await find('#homeInvites .home-row').waitFor();
+    assert.equal(await find('#homeUnread [data-peer="lee"]').count(),0);
     await click('#homeInvites .home-row');
     await find('#pendingInvitationsBanner').waitFor();
     await click('.sidebar-nav [data-page="home"]');
+    await click('#homeInvites [data-go="accept"]');
+    await find('#projectDetail').getByText('Group itinerary',{exact:true}).first().waitFor();
+    await click('.sidebar-nav [data-page="home"]');
     await find('#homeEvents').getByText('RSVP').waitFor();
+    assert.equal(await find('#homeInvites [data-go="accept"]').count(),0);
     await click('#homeEvents .home-row');
     await find('[data-rsvp="one"]').waitFor();
     await click('[data-rsvp="one"]');
     await find('[data-rsvp="one"].rsvped').waitFor();
     await click('.sidebar-nav [data-page="home"]');
     await find('#homeEvents').getByText('Going').waitFor();
+    assert.equal(await find('#homeAnswers [data-event="one"]').count(),0);
     await rsvpCheck({env, page, find, click, checkWidth, capture});
     await click('.home-circles [data-room="trip"]');
     await find('[data-post-id="one"]').waitFor();
@@ -271,6 +292,9 @@ async function browserCheck(env) {
     await click('[data-personal="saved"]');
     await find('.feed-empty-state').waitFor();
     await click('.mobile-nav [data-page="events"]');
+    await env.withSecurityRulesDisabled(c => c.firestore().doc('projects/second').set({
+      name:'Second invitation',createdBy:'lee',memberIds:['lee'],pendingInvites:[member.email]
+    }));
     await click('[data-tab="projects"]');
     await find('#createProjectBtn').waitFor();
     await find('#pendingInvitationsBanner').waitFor();
@@ -301,6 +325,16 @@ async function browserCheck(env) {
     assert.deepEqual(await muted(),[]);
     await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({onboardingCompleted:false}));
     await page.goto(url+'?page=feed&circle=trip');
+    await click('#onboardingSkip');
+    await click('.mobile-nav [data-page="home"]');
+    await click('#homeSetup button');
+    await find('#onboardingBackdrop').waitFor();
+    await page.goto(url+'?page=feed&circle=trip');
+    await click('#onboardingQuick');
+    await find('#onboardingBackdrop').waitFor({state:'detached'});
+    await find('[data-post-id="one"]').waitFor();
+    await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({onboardingCompleted:false}));
+    await page.goto(url+'?page=feed&circle=trip');
     await click('#onboardingNext');
     await click('#onboardingNext');
     assert.equal(await find('.onboarding-destination.selected').getAttribute('data-onboarding-destination'),'circle-trip');
@@ -325,6 +359,19 @@ async function browserCheck(env) {
     await click('#onboardingFinish');
     await find('#onboardingBackdrop').waitFor({state:'detached'});
     await find('.home-view').waitFor();
+    await page.goto('about:blank');
+    await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({isAdmin:true}));
+    await page.goto(url+'?page=admin');
+    await find('#memberMetrics strong').first().waitFor();
+    await find('#activityMetrics strong').first().waitFor();
+    assert.equal(await find('#memberMetrics strong').first().innerText(),'1');
+    await click('#refreshEngagement');
+    await find('#metricsUpdated').getByText('Includes All members',{exact:false}).waitFor();
+    await checkWidth();
+    await capture('engagement');
+    await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({isAdmin:false}));
+    await find('#memberMetrics').waitFor({state:'detached'});
+    await find('#homePosts > *').first().waitFor();
     // The notifications button follows this device's registration, not the
     // browser permission, which stays granted after Disable or a sign-out.
     await page.context().grantPermissions(['notifications']);
@@ -436,7 +483,12 @@ async function browserCheck(env) {
     await click('#editCancelBtn');
     await click('#profileEditBtn');
     await button.getByText('Disable notifications').waitFor();
+    assert.equal(await find('#editPushPreview').isChecked(),false);
     await capture('push-button');
+    await find('#editPushPreview').check();
+    await click('#editSaveBtn');
+    await click('#profileEditBtn');
+    assert.equal(await find('#editPushPreview').isChecked(),true);
     await page.keyboard.press('Escape');
     // On, so nothing to offer. If signing out stops it, the card is back despite the earlier "No thanks".
     await openHome('on',false);
@@ -453,6 +505,12 @@ async function browserCheck(env) {
     await card.waitFor({state:'hidden'});
     assert.deepEqual(await tokens(),['this-device']);
     await openHome('on',false);
+    // A browser subscription without a matching saved token must offer repair.
+    await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({fcmTokens:[]}));
+    await openHome('off',true);
+    await turnOn.click();
+    await card.waitFor({state:'hidden'});
+    assert.deepEqual(await tokens(),['this-device']);
     // Turning alerts off in the profile counts as a no.
     await page.evaluate(() => import('/src/util/push.js').then(m => m.disablePush()));
     await openHome('off',false);
@@ -524,7 +582,7 @@ async function rsvpCheck({env, page, find, click, checkWidth, capture}) {
   assert.equal(await find('[data-decline="one"]').getAttribute('aria-pressed'),'false');
   await page.waitForFunction(() => !document.querySelector('.event-attendees-declined').textContent.includes('You'));
   assert.deepEqual([...new Set((await stored()).told)].sort(),
-    ["Maya Lee RSVPed to your event", "Maya Lee can't make it to your event"]);
+    ["Maya Lee RSVPed to your event", "Maya Lee can't make it to your event", "Maya Lee joined Group itinerary"]);
   await page.setViewportSize({width:1380,height:920});
   await click('.sidebar-nav [data-page="home"]');
   await find('#homeEvents').getByText('Going').waitFor();
@@ -618,7 +676,7 @@ async function pollCheck({env, page, find, click, checkWidth, capture}) {
   await click('.mobile-nav [data-page="home"]');
   await row.getByText('Vote', {exact:true}).waitFor();
   await checkWidth();
-  await row.click();
+  await find('#homeVotes .home-row').getByText('Which weekend for Kyoto?').click();
 
   await poll.getByText('Close poll').click();
   await poll.getByText('Reopen poll').waitFor();

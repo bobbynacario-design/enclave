@@ -1,9 +1,11 @@
 import { collection, doc, getDoc, limit, onSnapshot, orderBy, query, Timestamp, where } from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js';
 import { db } from '../../firebase.js';
-import { state, messagesState, notificationsState, circlesState } from '../state.js';
+import { state, messagesState, notificationsState, circlesState, projectsState } from '../state.js';
 import { circleLabel, getInitials, getVisibleCircles, listVisibleCircles } from '../util/circles.js';
 import { escapeAttr, escapeHTML } from '../util/escape.js';
 import { relativeTime } from '../util/time.js';
+import { openOnboarding } from '../ui/onboarding.js';
+import { acceptProjectInvitation } from './projects.js';
 import { pollStatus } from '../ui/poll.js';
 import { loadPage } from '../util/shell-bridge.js';
 import { handleSignOut } from '../auth/auth.js';
@@ -13,9 +15,44 @@ import { showToast } from '../ui/toast.js';
 
 const audience = id => id === 'all' ? 'All members' : circleLabel(id);
 
+function updateActions(view) {
+  const actions = view.querySelector('#homeActions');
+  actions.hidden = !actions.querySelector('button');
+}
+
+function actionRow(page, param, id, title, detail, action, room = '') {
+  return '<button class="home-row" data-go="' + page + '" data-' + param + '="' + escapeAttr(id) +
+    '" data-room="' + escapeAttr(room) + '"><span><strong>' + escapeHTML(title) +
+    '</strong><small>' + escapeHTML(detail) + '</small></span><span class="home-rsvp">' +
+    escapeHTML(action) + ' →</span></button>';
+}
+
 export function syncHomeInbox() {
   const inbox = document.querySelector('.home-inbox');
   if (!inbox) return;
+  const view = inbox.closest('.home-view');
+  const uid = state.user?.uid;
+  const unread = messagesState.conversations.filter(c => c.unreadCount?.[uid] > 0);
+  view.querySelector('#homeUnread').innerHTML = unread.map(c => {
+    const peer = c.members.find(id => id !== uid);
+    const person = messagesState.members.find(m => m.uid === peer);
+    const n = c.unreadCount[uid];
+    return actionRow('messages', 'peer', peer, person?.name || 'Conversation',
+      n + ' unread message' + (n === 1 ? '' : 's'), 'Read');
+  }).join('');
+  // The Messages directory isn't loaded until the first thread opens.
+  // Look up just the people with unread conversations on this Home view.
+  view.peerNames ||= new Map();
+  view.querySelectorAll('#homeUnread [data-peer]').forEach(row => {
+    const peer = row.dataset.peer;
+    if (!peer || messagesState.members.some(m => m.uid === peer && m.name)) return;
+    if (!view.peerNames.has(peer)) view.peerNames.set(peer,
+      getDoc(doc(db,'users',peer)).then(d => d.data()?.name).catch(() => null));
+    view.peerNames.get(peer).then(name => {
+      if (name && row.isConnected) row.querySelector('strong').textContent = name;
+    });
+  });
+  updateActions(view);
   const messages = messagesState.totalUnread;
   const notices = notificationsState.unreadCount;
   inbox.querySelector('[data-go="messages"]').textContent = messages ?
@@ -88,6 +125,7 @@ export function initHome() {
   view.querySelector('.home-date').textContent = now.toLocaleDateString(undefined, {
     weekday:'long', day:'numeric', month:'long'
   });
+  view.querySelector('#homeSetup').hidden = !state.needsOnboarding;
   syncHomeInbox();
   initAlertsCard(view);
   const ids = listVisibleCircles(state);
@@ -101,38 +139,73 @@ export function initHome() {
     const button = event.target.closest('[data-go]');
     if (!button) return;
     const { go, room, post, event: eventId } = button.dataset;
+    if (go === 'setup') return openOnboarding();
+    if (go === 'accept') return acceptProjectInvitation(button.dataset.project, button);
+    if (go === 'projects') projectsState.activeProjectId = null;
     if (go === 'create') {
       circlesState.openCreate = true;
       loadPage('circles');
     } else {
-      loadPage(go, { circle: room, postId: post, eventId });
+      loadPage(go, { circle: room, postId: post, eventId, peer: button.dataset.peer });
     }
   });
 
-  function watch(selector, request, render, empty) {
-    const list = view.querySelector(selector);
-    return onSnapshot(request, snap => {
-      list.innerHTML = snap.docs.map(d => render(d.data(), d.id)).join('') ||
-        '<p class="home-empty">' + empty + '</p>';
-      // Refresh personal RSVPs for the four upcoming events after returning from Plans.
-      list.querySelectorAll('[data-event]').forEach(button => {
-        const ref = doc(db, 'events', button.dataset.event, 'rsvps', state.user.uid);
-        getDoc(ref).then(rsvp => {
-          button.querySelector('.home-rsvp').textContent = !rsvp.exists() ? 'RSVP' :
-            rsvp.data().going === false ? "Can't go" : 'Going';
-        }).catch(error => logError('RSVP unavailable', error));
-      });
-    }, error => {
-      logError('Home section unavailable', error);
-      list.innerHTML = '<p class="home-empty">Could not load this section. <button data-go="home">Retry</button></p>';
-    });
-  }
+  const uid = state.user.uid;
   const circles = getVisibleCircles(state);
-  const stopPosts = watch('#homePosts', query(collection(db, 'posts'), where('circle','in',circles),
-    orderBy('timestamp','desc'), limit(6)), postRow, 'No posts yet. <button data-go="feed">Write the first post</button>');
-  const stopEvents = watch('#homeEvents', query(collection(db, 'events'), where('circle','in',circles),
-    where('date','>=',Timestamp.fromDate(now)), orderBy('date','asc'), limit(4)), eventRow,
-    'No upcoming events. <button data-go="events">Open the calendar</button>');
+  const scoped = name => query(collection(db, name), where('circle','in',circles));
+  const failed = selector => error => {
+    logError('Home section unavailable', error);
+    view.querySelector(selector).innerHTML =
+      '<p class="home-empty">Could not load this section. <button data-go="home">Retry</button></p>';
+    updateActions(view);
+  };
+  const stopPosts = onSnapshot(query(scoped('posts'), orderBy('timestamp','desc'), limit(6)), snap => {
+    view.querySelector('#homePosts').innerHTML = snap.docs.map(d => postRow(d.data(),d.id)).join('') ||
+      '<p class="home-empty">No posts yet. <button data-go="feed">Write the first post</button></p>';
+  }, failed('#homePosts'));
+  // Ordering by an options field selects only poll documents, including older polls.
+  const stopPolls = onSnapshot(query(scoped('posts'), orderBy('poll.multiple')), snap => {
+    view.querySelector('#homeVotes').innerHTML = snap.docs.filter(d => pollStatus(d.data()) === 'Vote')
+      .sort((a,b) => (b.data().timestamp?.toMillis() || 0) - (a.data().timestamp?.toMillis() || 0))
+      .map(d => {
+        const p = d.data();
+        return actionRow('feed','post',d.id,String(p.body || 'Open poll').slice(0,120),
+          'Poll · ' + audience(p.circle), 'Vote', p.circle);
+      }).join('');
+    updateActions(view);
+  }, failed('#homeVotes'));
+
+  let stops = [];
+  const clearAnswers = () => { stops.forEach(stop => stop()); stops = []; };
+  const stopEvents = onSnapshot(query(scoped('events'), where('date','>=',Timestamp.fromDate(now)),
+    orderBy('date','asc'), limit(12)), snap => {
+    clearAnswers();
+    const list = view.querySelector('#homeEvents');
+    list.innerHTML = snap.docs.slice(0,4).map(d => eventRow(d.data(),d.id)).join('') ||
+      '<p class="home-empty">No upcoming events. <button data-go="events">Open the calendar</button></p>';
+    const pending = view.querySelector('#homeAnswers');
+    pending.replaceChildren();
+    const rows = [];
+    updateActions(view);
+    snap.docs.forEach((d,i) => {
+      const e = d.data();
+      const status = list.children[i]?.querySelector('.home-rsvp');
+      stops.push(onSnapshot(doc(d.ref,'rsvps',uid), answer => {
+        const label = !answer.exists() ? 'RSVP' : answer.data().going === false ? "Can't go" : 'Going';
+        if (status) status.textContent = label;
+        rows[i] = !answer.exists() && e.createdBy !== uid ?
+          actionRow('events','event',d.id,e.title, audience(e.circle) + ' · ' +
+            e.date.toDate().toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}),
+            'RSVP', e.circle) : '';
+        pending.innerHTML = rows.join('');
+        updateActions(view);
+      }, error => logError('RSVP unavailable', error)));
+    });
+  }, error => {
+    clearAnswers();
+    view.querySelector('#homeAnswers').replaceChildren();
+    failed('#homeEvents')(error);
+  });
   const invitations = view.querySelector('.home-invites');
   const stopInvites = onSnapshot(query(collection(db, 'projects'),
     where('pendingInvites', 'array-contains', state.user.email.toLowerCase())), snap => {
@@ -141,14 +214,17 @@ export function initHome() {
     const open = snap.docs.filter(item => !Array.isArray(dismissed) || !dismissed.includes(item.id));
     invitations.hidden = !open.length;
     view.querySelector('#homeInvites').innerHTML = open.map(item =>
-      '<button class="home-row" data-go="projects"><strong>' + escapeHTML(item.data().name || 'Shared project') +
-      '</strong><span class="home-rsvp">Review invitation →</span></button>'
+      '<div class="invite-choice"><button class="home-row" data-go="projects"><span><strong>' +
+      escapeHTML(item.data().name || 'Shared project') + '</strong><small>Invited by ' +
+      escapeHTML(item.data().memberNames?.[item.data().createdBy] || item.data().createdByName || 'a member') + ' · Review →</small></span></button>' +
+      '<button class="btn btn-primary" data-go="accept" data-project="' + escapeAttr(item.id) +
+      '">Accept</button></div>'
     ).join('');
   }, error => {
     invitations.hidden = true;
     logError('Project invitations unavailable', error);
   });
-  return () => { stopPosts(); stopEvents(); stopInvites(); };
+  return () => { stopPosts(); stopPolls(); stopEvents(); clearAnswers(); stopInvites(); };
 }
 
 export function initYou() {

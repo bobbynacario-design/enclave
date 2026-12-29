@@ -8,6 +8,7 @@ import {
 
 import {
   doc,
+  getDocFromServer,
   updateDoc,
   arrayUnion,
   arrayRemove
@@ -47,16 +48,26 @@ var getSubscription = async function() {
 //   'denied'      — user previously denied permission
 //   'on'          — registered for pushes
 //   'off'         — not registered; can be enabled
+//   'unknown'     — could not verify this device right now
 export var getPushSupport = async function() {
   var messaging = await messagingPromise;
   if (!messaging) return 'unsupported';
   if (!('Notification' in window)) return 'unsupported';
   if (Notification.permission === 'denied') return 'denied';
   try {
-    return Notification.permission === 'granted' && await getSubscription() ? 'on' : 'off';
+    const uid = state.user && state.user.uid;
+    if (!uid || Notification.permission !== 'granted' || !await getSubscription()) return 'off';
+    // Permission and a browser subscription can survive a failed token write.
+    // Check this device's token against the current account, never a cached write.
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return 'off';
+    const token = await getToken(messaging, {vapidKey: VAPID_KEY, serviceWorkerRegistration: reg});
+    const profile = await getDocFromServer(doc(db, 'users', uid));
+    const tokens = profile.exists() && profile.data().fcmTokens;
+    return state.user?.uid === uid && token && Array.isArray(tokens) &&
+      tokens.includes(token) && !profile.metadata.hasPendingWrites ? 'on' : 'off';
   } catch (err) {
-    logError('Could not read push state', err);
-    return 'off';
+    return 'unknown';
   }
 };
 
@@ -110,6 +121,7 @@ export var enablePush = async function() {
     return false;
   }
 
+  const uid = state.user.uid;
   try {
     // Request browser permission
     var permission = await Notification.requestPermission();
@@ -135,11 +147,13 @@ export var enablePush = async function() {
     }
 
     // Save token to user doc (arrayUnion is idempotent)
-    var userRef = doc(db, 'users', state.user.uid);
+    if (state.user?.uid !== uid) return false;
+    var userRef = doc(db, 'users', uid);
     await updateDoc(userRef, {
       fcmTokens: arrayUnion(token)
     });
 
+    if (state.user?.uid !== uid) return false;
     setAlertsDeclined(false);
     showToast('Notifications enabled.', 'success');
     return true;
@@ -156,35 +170,27 @@ export var disablePush = async function() {
   if (!messaging) return false;
   if (!state.user || !state.user.uid) return false;
 
+  const uid = state.user.uid;
   try {
-    // Get current token (may already be expired/missing)
-    var currentToken = null;
-    try {
-      var swReg = await registerFcmSw();
-      currentToken = await getToken(messaging, {
-        vapidKey: VAPID_KEY,
-        serviceWorkerRegistration: swReg
+    const subscription = await getSubscription();
+    if (subscription) {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (!reg) throw new Error('Device registration unavailable');
+      const token = await getToken(messaging, {
+        vapidKey: VAPID_KEY, serviceWorkerRegistration: reg
       });
-    } catch (err) {
-      // Token already gone — fine, proceed
-    }
-
-    if (currentToken) {
-      // Tell FCM to forget this token
+      if (!token || state.user?.uid !== uid) throw new Error('Could not verify this device');
       await deleteToken(messaging);
-      // Remove from user doc
-      var userRef = doc(db, 'users', state.user.uid);
-      await updateDoc(userRef, {
-        fcmTokens: arrayRemove(currentToken)
-      });
+      if (await getSubscription()) throw new Error('Still subscribed');
+      await updateDoc(doc(db, 'users', uid), {fcmTokens: arrayRemove(token)});
     }
-
+    if (state.user?.uid !== uid) return false;
     setAlertsDeclined(true);
     showToast('Notifications disabled.', 'success');
     return true;
   } catch (err) {
     logError('disablePush failed', err);
-    showToast('Failed to disable notifications.', 'error');
+    showToast('Could not confirm notifications are off. Please retry.', 'error');
     return false;
   }
 };

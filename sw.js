@@ -1,7 +1,7 @@
 // Enclave Service Worker
 
 // v6: polls
-const CACHE_NAME = 'enclave-shell-v6';
+const CACHE_NAME = 'enclave-shell-v7';
 
 const PRECACHE_URLS = [
   './',

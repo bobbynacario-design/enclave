@@ -593,7 +593,7 @@ var applyAccessChange = function(visibleChanged) {
   if (visibleChanged) {
     subscribeBriefingNotifier();
     loadPanelEvents();
-    if (['home','feed','events','circles','resources','briefings'].includes(state.currentPage)) {
+    if (['home','feed','events','circles','resources','briefings','admin'].includes(state.currentPage)) {
       loadPage(state.currentPage, { circle: state.activeCircle, view: feedState.filter });
     }
   }

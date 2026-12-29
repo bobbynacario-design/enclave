@@ -6,6 +6,7 @@ import {
   addDoc,
   getDoc,
   getDocs,
+  getCountFromServer,
   updateDoc,
   serverTimestamp,
   query,
@@ -28,6 +29,7 @@ import { escapeHTML, escapeAttr } from '../util/escape.js';
 
 import {
   normalizeCircles,
+  getVisibleCircles,
   circleLabel,
   renderCircleChecks,
   getCheckedCircles,
@@ -103,6 +105,7 @@ export var initAdminPage = function() {
   var bulkBtn = document.getElementById('adminBulkInviteBtn');
   if (bulkBtn) bulkBtn.addEventListener('click', handleAdminBulkInvite);
 
+  document.getElementById('refreshEngagement').onclick = loadAllowlistMembers;
   loadAllowlistMembers();
   loadAuditLog();
 };
@@ -173,14 +176,57 @@ var loadAuditLog = function() {
 };
 
 // ─── Admin: load allowlist ────────────────────────────────────────────────────
+function metric(value, label) {
+  return '<div><strong>' + value + '</strong><span>' + label + '</span></div>';
+}
+
+function renderMemberMetrics() {
+  const el = document.getElementById('memberMetrics');
+  if (!el || !state.isAdmin) return;
+  const joined = adminState.allowlist.filter(entry => !entry.pending);
+  const active = days => joined.filter(entry => entry.lastSeenMs >= Date.now() - days * 86400000).length;
+  const incomplete = joined.filter(entry => adminState.usersByEmail[entry.email]?.onboardingCompleted === false);
+  el.innerHTML = metric(joined.length,'Joined') + metric(adminState.allowlist.length - joined.length,'Invited') +
+    metric(incomplete.length,'Setup unfinished') + metric(active(7),'Active · 7 days') +
+    metric(active(30),'Active · 30 days');
+}
+
+async function loadActivity() {
+  const el = document.getElementById('activityMetrics');
+  const stamp = document.getElementById('metricsUpdated');
+  const button = document.getElementById('refreshEngagement');
+  const visible = getVisibleCircles(state);
+  const since = new Date(Date.now() - 30 * 86400000);
+  const count = (name, field, date) => getCountFromServer(query(collection(db, name),
+    where('circle','in',visible), where(field,'>=',date),
+    orderBy(field,name === 'events' ? 'asc' : 'desc'))).then(result => result.data().count);
+  button.disabled = true;
+  stamp.textContent = '';
+  try {
+    const [posts,events,briefings] = await Promise.all([
+      count('posts','timestamp',since), count('events','date',new Date()),
+      count('briefings','publishedAt',since)
+    ]);
+    if (!state.isAdmin || !el.isConnected) return;
+    el.innerHTML = metric(posts,'Posts · 30 days') + metric(events,'Upcoming events') +
+      metric(briefings,'Briefings · 30 days');
+    stamp.textContent = 'Includes All members and your circles. Updated ' + new Date().toLocaleTimeString();
+  } catch (error) {
+    logError('Activity counts unavailable',error);
+    el.textContent = 'Activity unavailable. Refresh to try again.';
+  } finally { button.disabled = false; }
+}
+
 var loadAllowlistMembers = function() {
   var list = document.getElementById('adminMembersList');
-  if (!list) return;
+  if (!list || !state.isAdmin) return;
+  loadActivity();
 
   Promise.all([
     getDocs(collection(db, 'allowlist')),
     getDocs(collection(db, 'users'))
   ]).then(function(results) {
+    if (!state.isAdmin || !list.isConnected) return;
     var allowlistSnap = results[0];
     var usersSnap = results[1];
 
@@ -226,6 +272,8 @@ var loadAllowlistMembers = function() {
     adminState.allowlist = entries;
     renderAllowlistMembers();
   }).catch(function(err) {
+    if (!list.isConnected) return;
+    document.getElementById('memberMetrics').textContent = 'Member counts unavailable.';
     logError('Failed to load allowlist', err);
     list.innerHTML = '<div class="card"><p class="text-muted">Failed to load allowlist. Check Firestore rules.</p></div>';
   });
@@ -233,6 +281,7 @@ var loadAllowlistMembers = function() {
 
 // ─── Admin: render allowlist ──────────────────────────────────────────────────
 var renderAllowlistMembers = function() {
+  renderMemberMetrics();
   var list = document.getElementById('adminMembersList');
   if (!list) return;
 

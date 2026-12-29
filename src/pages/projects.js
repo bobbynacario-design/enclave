@@ -3,6 +3,7 @@ import {
   doc,
   collection,
   addDoc,
+  runTransaction,
   updateDoc,
   deleteDoc,
   query,
@@ -1808,7 +1809,7 @@ var loadPendingInvitations = function() {
       }).join('');
 
     banner.querySelectorAll('[data-accept-invite]').forEach(function(btn) {
-      btn.onclick = function() { acceptProjectInvitation(btn.dataset.acceptInvite); };
+      btn.onclick = function() { acceptProjectInvitation(btn.dataset.acceptInvite, btn); };
     });
     banner.querySelectorAll('[data-decline-invite]').forEach(function(btn) {
       btn.onclick = function() { declineProjectInvitation(btn.dataset.declineInvite); };
@@ -1818,47 +1819,51 @@ var loadPendingInvitations = function() {
   });
 };
 
-var acceptProjectInvitation = function(projectId) {
-  if (!state.user || !state.user.email) return;
-  var myEmail = state.user.email.toLowerCase();
-  var myUid = state.user.uid;
-  var myName = state.user.displayName || state.user.email || 'Member';
-
-  getDocs(query(collection(db, 'projects'), where('pendingInvites', 'array-contains', myEmail))).then(function(snap) {
-    var match = null;
-    snap.forEach(function(d) { if (d.id === projectId) match = d; });
-    if (!match) {
-      showToast('Invitation no longer available.', 'error');
+export async function acceptProjectInvitation(projectId, button) {
+  if (!state.user?.email || button.disabled) return;
+  const {uid, email, displayName} = state.user;
+  const address = email.toLowerCase();
+  const ref = doc(db, 'projects', projectId);
+  button.disabled = true;
+  button.textContent = 'Joining…';
+  try {
+    // Re-read on conflicts so two people can accept at the same time.
+    const project = await runTransaction(db, async tx => {
+      const snap = await tx.get(ref);
+      const data = snap.data();
+      if (!data?.pendingInvites?.includes(address) || data.memberIds.includes(uid)) return null;
+      tx.update(ref, {
+        memberIds: [...data.memberIds, uid],
+        memberNames: {...data.memberNames, [uid]:displayName || email},
+        pendingInvites: data.pendingInvites.filter(e => e !== address),
+        updatedAt: serverTimestamp()
+      });
+      return data;
+    });
+    if (state.user?.uid !== uid) return;
+    if (!project) {
+      showToast('Invitation no longer available.', 'info');
       return;
     }
-    var data = match.data();
-    var newMemberIds = (data.memberIds || []).slice();
-    if (newMemberIds.indexOf(myUid) === -1) newMemberIds.push(myUid);
-    var newMemberNames = Object.assign({}, data.memberNames || {});
-    newMemberNames[myUid] = myName;
-    var newPending = (data.pendingInvites || []).filter(function(e) { return e !== myEmail; });
-
-    updateDoc(doc(db, 'projects', projectId), {
-      memberIds: newMemberIds,
-      memberNames: newMemberNames,
-      pendingInvites: newPending,
-      updatedAt: serverTimestamp()
-    }).then(function() {
-      showToast('Joined ' + (data.name || 'project') + '.', 'info');
-      if (data.createdBy && data.createdBy !== myUid) {
-        writeNotification(data.createdBy, 'project-joined',
-          myName + ' joined ' + (data.name || 'a project'),
-          { page: 'projects', params: { projectId: projectId } });
-      }
-    }).catch(function(err) {
-      logError('Accept invite error', err);
-      showToast('Failed to accept invitation.', 'error');
-    });
-  }).catch(function(err) {
-    logError('Accept invite lookup error', err);
-    showToast('Failed to accept invitation.', 'error');
-  });
-};
+    showToast('Joined ' + (project.name || 'project') + '.', 'success');
+    if (project.createdBy && project.createdBy !== uid) {
+      writeNotification(project.createdBy, 'project-joined',
+        (displayName || email) + ' joined ' + (project.name || 'a project'),
+        {page:'projects', params:{projectId}});
+    }
+    if (state.currentPage === 'home' || state.currentPage === 'projects') {
+      projectsState.activeProjectId = projectId;
+      loadPage('projects');
+    }
+  } catch (err) {
+    logError('Accept invite error', err);
+    showToast(err.code === 'permission-denied' ? 'Invitation no longer available.' :
+      'Could not join. Check your connection and try again.', 'error');
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Accept';
+  }
+}
 
 var declineProjectInvitation = function(projectId) {
   try {

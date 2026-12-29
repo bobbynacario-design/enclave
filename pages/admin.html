@@ -3,6 +3,18 @@
   <p class="text-muted">Manage invites and circle access.</p>
 </div>
 
+<section class="card engagement" aria-labelledby="engagementTitle">
+  <div class="page-header-row">
+    <h2 class="profile-name" id="engagementTitle">Member engagement</h2>
+    <button class="btn btn-ghost" id="refreshEngagement">Refresh</button>
+  </div>
+  <p class="text-muted">Active members opened Enclave during the period. Pending invitations count people who haven’t signed in yet.</p>
+  <div id="memberMetrics" class="metric-grid" aria-live="polite">Loading members…</div>
+  <h3>Activity you can see</h3>
+  <div id="activityMetrics" class="metric-grid" aria-live="polite">Loading activity…</div>
+  <p class="text-muted" id="metricsUpdated"></p>
+</section>
+
 <div class="card">
   <div class="page-header-row">
     <div>

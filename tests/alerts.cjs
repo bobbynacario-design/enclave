@@ -262,6 +262,32 @@ async function checkAlerts() {
     await reset();
     await db.doc('users/ben').update({ mutedCircles: [] });
     await checkReminders();
+    const {sendEventReminders, pushPreview} = require('../functions/alerts');
+    const notice = {message:'Private event in Manila'};
+    assert.ok(!pushPreview({}, notice).includes('Manila'));
+    assert.equal(pushPreview({detailedPushPreviews:true}, notice),notice.message);
+    await reset();
+    await db.recursiveDelete(db.collection('events'));
+    const ev = db.doc('events/changed');
+    await ev.set({...party,date:new Date(Date.now()+23.6*3600000),createdAt:inDays(-5)});
+    await db.doc('users/ben').update({mutedCircles:['family']});
+    assert.equal(await sendEventReminders(db),2);
+    await db.doc('users/ben').update({mutedCircles:[]});
+    assert.equal(await sendEventReminders(db),1);
+    assert.equal(await sendEventReminders(db),0);
+    assert.deepEqual(heard(await alerts()),['ana','ben','dev']);
+    await reset();
+    await db.doc('users/ben').update({mutedCircles:['family']});
+    await ev.collection('rsvps').doc('ben').set({going:true});
+    await ev.collection('rsvps').doc('dev').set({going:false});
+    await ev.collection('rsvps').doc('cleo').set({going:true});
+    const deletion = {id:'cancel-1',params:{eventId:'changed'},data:await ev.get()};
+    await ev.delete();
+    await triggers.announceEventCancellation.run(deletion);
+    await triggers.announceEventCancellation.run(deletion);
+    assert.deepEqual(heard(await alerts()),['ana','ben']);
+    assert.ok((await alerts()).every(a=>a.type==='event-cancelled' && !a.link.params.eventId));
+    assert.equal((await ev.collection('rsvps').get()).size,0);
     console.log('Circle alert checks passed.');
   } finally { await deleteApp(getApp()); }
 }

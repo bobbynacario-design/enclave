@@ -62,7 +62,9 @@ var stepContent = function() {
       '<div class="onboarding-step-copy">' +
         '<p class="onboarding-eyebrow">Invitation verified</p>' +
         '<h2 id="onboardingTitle">Welcome, ' + escapeHTML(firstName) + '.</h2>' +
-        '<p>You\'re in. A quick setup takes about a minute.</p>' +
+        '<p>' + (state.currentPage === 'projects' ? 'Review your project invitations now or set up your profile first.' :
+          state.activeCircle ? 'Your invitation gives you access to ' + escapeHTML(circleLabel(state.activeCircle)) + '. Open it now or add a short introduction first.' :
+          'You can get started now and add a profile any time.') + '</p>' +
       '</div>' +
       '<div class="onboarding-circle-panel">' +
         '<div class="onboarding-section-label">Your private circles</div>' +
@@ -98,6 +100,7 @@ var stepContent = function() {
       '<p>Posts in a circle stay with that group. Choose All members only when you want everyone in Enclave to see a post.</p>' +
     '</div>' +
     '<div class="onboarding-destinations">' +
+      (state.currentPage === 'projects' ? renderDestination('projects', 'Projects', 'Review your invitations.', true) : '') +
       listVisibleCircles(state).map(id => renderDestination('circle-' + id, circleLabel(id),
         'Open posts, events and resources', id === state.activeCircle)).join('') +
       renderDestination('home', 'Home', 'See upcoming plans and recent posts across your circles.') +
@@ -121,21 +124,23 @@ var rememberProfileDraft = function() {
   if (bioEl) onboardingDraft.bio = bioEl.value.trim();
 };
 
-var finishOnboarding = function(button) {
+var finishOnboarding = function(button, quick = false) {
   if (!state.user || !state.needsOnboarding) return;
-  button.disabled = true;
+  document.querySelectorAll('#onboardingActions button').forEach(btn => { btn.disabled = true; });
   button.textContent = 'Saving...';
 
   updateDoc(doc(db, 'users', state.user.uid), {
-    role: onboardingDraft.role,
-    bio: onboardingDraft.bio,
+    ...(quick ? {} : { role: onboardingDraft.role, bio: onboardingDraft.bio }),
     onboardingCompleted: true,
     onboardingCompletedAt: serverTimestamp(),
     onboardingStartPage: onboardingDraft.destination.startsWith('circle-') ? 'feed' : onboardingDraft.destination
   }).then(function() {
     state.needsOnboarding = false;
     closeOnboarding();
-    showToast('Welcome to Enclave. Your profile is ready.', 'success');
+    showToast(quick ? 'Welcome to Enclave. You can edit your profile under You.' : 'Your profile is ready.', 'success');
+    const setup = document.getElementById('homeSetup');
+    if (setup) setup.hidden = true;
+    if (quick && (state.activeCircle || state.currentPage === 'projects')) return;
     const destination = onboardingDraft.destination;
     if (destination.startsWith('circle-')) window.enclaveGoCircle(destination.slice(7));
     else loadPage(destination);
@@ -143,7 +148,7 @@ var finishOnboarding = function(button) {
     logError('Onboarding save failed', err);
     showToast('Could not finish setup. Please try again.', 'error');
     button.disabled = false;
-    button.textContent = 'Finish setup';
+    renderStep();
   });
 };
 
@@ -159,7 +164,12 @@ var renderStep = function() {
   if (onboardingStep === 0) {
     actions.innerHTML = '' +
       '<button type="button" class="btn btn-ghost" id="onboardingSkip">Do this later</button>' +
-      '<button type="button" class="btn btn-primary" id="onboardingNext">Set up profile</button>';
+      '<button type="button" class="btn btn-ghost" id="onboardingNext">Set up profile</button>' +
+      '<button type="button" class="btn btn-primary" id="onboardingQuick">' +
+        (state.currentPage === 'projects' ? 'Review invitations' :
+          onboardingDraft.destination.startsWith('circle-') ? 'Open circle' : 'Get started') + '</button>';
+    const quick = document.getElementById('onboardingQuick');
+    quick.onclick = () => finishOnboarding(quick, true);
   } else if (onboardingStep === 1) {
     actions.innerHTML = '' +
       '<button type="button" class="btn btn-ghost" id="onboardingBack">Back</button>' +
@@ -217,7 +227,8 @@ export var openOnboarding = function() {
   onboardingStep = 0;
   const circles = listVisibleCircles(state);
   const invited = state.activeCircle || (circles.length === 1 ? circles[0] : '');
-  onboardingDraft = { role: '', bio: '', destination: invited ? 'circle-' + invited : 'home' };
+  onboardingDraft = { role: state.setupProfile?.role || '', bio: state.setupProfile?.bio || '',
+    destination: state.currentPage === 'projects' ? 'projects' : invited ? 'circle-' + invited : 'home' };
 
   var backdrop = document.createElement('div');
   backdrop.id = 'onboardingBackdrop';

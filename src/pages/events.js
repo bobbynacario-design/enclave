@@ -992,7 +992,7 @@ const handleDeleteEvent = function(eventId, btn) {
   if (!ev || !canManageEvent(ev)) return;
 
   showConfirmModal('Delete event',
-    'Delete "' + (ev.title || 'this event') + '"? It will be removed for everyone.',
+    'Delete "' + (ev.title || 'this event') + '"? It will be removed for everyone. For upcoming events, the organiser and people going will get a cancellation alert.',
     'Delete').then(function(confirmed) {
     if (!confirmed) return;
     if (btn) btn.disabled = true;

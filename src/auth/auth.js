@@ -86,6 +86,7 @@ var runSignOut = function(accessDenied) {
   state.isAdmin = false;
   state.circles = [];
   state.needsOnboarding = false;
+  state.setupProfile = null;
   adminState.allowlist = [];
   if (feedState.unsubscribe) {
     feedState.unsubscribe();
@@ -345,6 +346,7 @@ var upsertUserDoc = function(user, allowlistEntry) {
       // Only explicit false opts a member into onboarding. Existing member
       // records predate this field and must not be interrupted retroactively.
       state.needsOnboarding = existing.onboardingCompleted === false;
+      state.setupProfile = {role: existing.role || '', bio: existing.bio || ''};
       // users/{uid}.circles is what the rules check, and members can't
       // change it themselves (admins and the circles Cloud Function keep it
       // in step with the allowlist), so read it rather than rewrite it.

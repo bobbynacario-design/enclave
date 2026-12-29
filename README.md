@@ -118,6 +118,31 @@ Home Screen. In a browser there, the card shows how to add it instead (v182).
 
 App only: push the static app. No functions or rules change.
 
+## Phase 1.5 (v183)
+
+Home shows pending project invitations with direct acceptance, unread conversations,
+unanswered polls and unanswered invitations among the next 12 events. It keeps
+the next four events on the calendar. First-time members can go directly to their
+invited circle or project list, or return to setup from Home after deferring it.
+
+Admin shows joined and pending members from the current allowlist, unfinished
+setup, and 7- and 30-day activity based on lastSeen. Posts and briefings cover
+the past 30 days. Event counts cover upcoming events. Content totals use only
+the audiences visible to the administrator. Refresh re-reads the counts.
+
+Push previews are generic by default. Edit Profile can enable detailed previews
+on all devices for the account. The notification toggle verifies this device's
+token against the signed-in account. Failed verification offers a retry.
+Delivery records use independent create operations so a duplicate recipient
+does not block another. Deleting a future event notifies its organiser and
+attendees who said yes and still have access, then clears orphaned RSVPs.
+
+Deploy Firestore indexes and rules before publishing the app. Wait for the
+posts index on circle and poll.multiple to become ready. The affected functions
+are sendNotificationPush, announcePost, announceEvent, announceEventChange,
+eventReminders and announceEventCancellation. The cancellation trigger retries
+failed invocations with a stable notification ID for each recipient.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.

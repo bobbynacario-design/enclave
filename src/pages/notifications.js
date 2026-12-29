@@ -112,6 +112,7 @@ const NOTIF_TYPE_ICONS = {
   'project-comment': '💬',
   'event-rsvp':      '📅',
   'circle-event':    '📅',
+  'event-cancelled': '📅',
   'event-change':    '📅',
   'event-reminder':  '⏰',
   'circle-post':     '📝',
@@ -127,7 +128,7 @@ let markAllBusy = false;
 const NOTIF_FILTER_TYPES = {
   conversations: ['mention', 'post-comment', 'project-comment'],
   work: ['task-assigned', 'task-status', 'task-due', 'project-invite'],
-  updates: ['event-rsvp', 'circle-event', 'event-change', 'event-reminder', 'circle-post', 'briefing', 'circle']
+  updates: ['event-rsvp', 'circle-event', 'event-change', 'event-cancelled', 'event-reminder', 'circle-post', 'briefing', 'circle']
 };
 
 const NOTIF_FILTER_LABELS = {
