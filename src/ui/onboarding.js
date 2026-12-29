@@ -17,7 +17,7 @@ import { wireModalA11y } from './modals.js';
 
 var onboardingTeardown = null;
 var onboardingStep = 0;
-var onboardingDraft = { role: '', bio: '', destination: 'briefings' };
+var onboardingDraft = { role: '', bio: '', destination: 'home' };
 
 var renderProgress = function() {
   return [0, 1, 2].map(function(step) {
@@ -44,7 +44,7 @@ var renderDestination = function(id, title, description, recommended) {
   var selected = onboardingDraft.destination === id;
   return '' +
     '<button type="button" class="onboarding-destination' + (selected ? ' selected' : '') + '" ' +
-      'data-onboarding-destination="' + id + '" aria-pressed="' + (selected ? 'true' : 'false') + '">' +
+      'data-onboarding-destination="' + escapeAttr(id) + '" aria-pressed="' + (selected ? 'true' : 'false') + '">' +
       '<span class="onboarding-destination-mark" aria-hidden="true"></span>' +
       '<span><strong>' + escapeHTML(title) + '</strong>' +
       (recommended ? '<em>Recommended</em>' : '') +
@@ -76,12 +76,12 @@ var stepContent = function() {
       '<div class="onboarding-step-copy">' +
         '<p class="onboarding-eyebrow">Complete your profile</p>' +
         '<h2 id="onboardingTitle">Tell people a little about you.</h2>' +
-        '<p>It helps members who don\'t know you yet.</p>' +
+        '<p>Your profile is visible to all Enclave members. Both fields are optional.</p>' +
       '</div>' +
       '<div class="onboarding-fields">' +
         '<div>' +
-          '<label for="onboardingRole">What you do</label>' +
-          '<input class="edit-input" id="onboardingRole" type="text" maxlength="60" required placeholder="e.g. Nurse, student, run a café, retired" value="' + escapeAttr(onboardingDraft.role) + '" />' +
+          '<label for="onboardingRole">What you do <span>Optional</span></label>' +
+          '<input class="edit-input" id="onboardingRole" type="text" maxlength="60" placeholder="e.g. Nurse, student, run a café, retired" value="' + escapeAttr(onboardingDraft.role) + '" />' +
         '</div>' +
         '<div>' +
           '<label for="onboardingBio">Short introduction <span>Optional</span></label>' +
@@ -93,14 +93,15 @@ var stepContent = function() {
 
   return '' +
     '<div class="onboarding-step-copy">' +
-      '<p class="onboarding-eyebrow">Choose your starting point</p>' +
-      '<h2 id="onboardingTitle">What would be most useful right now?</h2>' +
-      '<p>We will take you there when setup is complete.</p>' +
+      '<p class="onboarding-eyebrow">Choose your circle</p>' +
+      '<h2 id="onboardingTitle">Where would you like to start?</h2>' +
+      '<p>Posts in a circle stay with that group. Choose All members only when you want everyone in Enclave to see a post.</p>' +
     '</div>' +
     '<div class="onboarding-destinations">' +
-      renderDestination('briefings', 'Briefings', 'Catch up on the latest news in a few minutes.', true) +
-      renderDestination('members', 'Members', 'See who else is here.', false) +
-      renderDestination('feed', 'Feed', 'See what your circles are sharing.', false) +
+      listVisibleCircles(state).map(id => renderDestination('circle-' + id, circleLabel(id),
+        'Open posts, events and resources', id === state.activeCircle)).join('') +
+      renderDestination('home', 'Home', 'See upcoming plans and recent posts across your circles.') +
+      (listVisibleCircles(state).length ? '' : renderDestination('circles', 'Start a circle', 'Invite family, friends or teammates.')) +
     '</div>';
 };
 
@@ -130,12 +131,14 @@ var finishOnboarding = function(button) {
     bio: onboardingDraft.bio,
     onboardingCompleted: true,
     onboardingCompletedAt: serverTimestamp(),
-    onboardingStartPage: onboardingDraft.destination
+    onboardingStartPage: onboardingDraft.destination.startsWith('circle-') ? 'feed' : onboardingDraft.destination
   }).then(function() {
     state.needsOnboarding = false;
     closeOnboarding();
     showToast('Welcome to Enclave. Your profile is ready.', 'success');
-    loadPage(onboardingDraft.destination);
+    const destination = onboardingDraft.destination;
+    if (destination.startsWith('circle-')) window.enclaveGoCircle(destination.slice(7));
+    else loadPage(destination);
   }).catch(function(err) {
     logError('Onboarding save failed', err);
     showToast('Could not finish setup. Please try again.', 'error');
@@ -179,15 +182,7 @@ var renderStep = function() {
 
   var next = document.getElementById('onboardingNext');
   if (next) next.addEventListener('click', function() {
-    if (onboardingStep === 1) {
-      rememberProfileDraft();
-      if (!onboardingDraft.role) {
-        showToast('Add your role or specialty to continue.', 'error');
-        var roleEl = document.getElementById('onboardingRole');
-        if (roleEl) roleEl.focus();
-        return;
-      }
-    }
+    if (onboardingStep === 1) rememberProfileDraft();
     onboardingStep += 1;
     renderStep();
   });
@@ -220,7 +215,9 @@ export var openOnboarding = function() {
   if (!state.user || !state.needsOnboarding || document.getElementById('onboardingBackdrop')) return;
 
   onboardingStep = 0;
-  onboardingDraft = { role: '', bio: '', destination: 'briefings' };
+  const circles = listVisibleCircles(state);
+  const invited = state.activeCircle || (circles.length === 1 ? circles[0] : '');
+  onboardingDraft = { role: '', bio: '', destination: invited ? 'circle-' + invited : 'home' };
 
   var backdrop = document.createElement('div');
   backdrop.id = 'onboardingBackdrop';

@@ -11,7 +11,7 @@ const {initializeApp} = require("firebase-admin/app");
 const {getFirestore, FieldValue} = require("firebase-admin/firestore");
 const {getMessaging} = require("firebase-admin/messaging");
 const {getStorage} = require("firebase-admin/storage");
-const {buildDigest} = require("./digest");
+const {buildDigest, seesCircle} = require("./digest");
 const {buildProjectInviteEmail} = require("./emails");
 
 initializeApp();
@@ -298,7 +298,7 @@ const gatherWeekData = async (now) => {
           typeof u.joinedAt.toMillis === "function" &&
           u.joinedAt.toMillis() >= weekAgo.getTime()),
     resources: resSnap.docs.map((d) => d.data()),
-    briefingCount: briefSnap.size,
+    briefings: briefSnap.docs.map((d) => d.data()),
     tasksByUser: tasksByUser,
   };
 
@@ -356,7 +356,7 @@ exports.weeklyDigest = onSchedule(
         events: week.events.length,
         newMembers: week.newMembers.length,
         resources: week.resources.length,
-        briefings: week.briefingCount,
+        briefings: week.briefings.length,
       });
     },
 );
@@ -437,7 +437,7 @@ exports.sendTestDigest = onDocumentCreated(
     },
 );
 
-// When a briefing is published, fan out one in-app notification per member.
+// When a briefing is published, notify only its audience.
 // Each notification doc then triggers sendNotificationPush below, so members
 // with FCM tokens also get a web push.
 exports.announceBriefing = onDocumentCreated(
@@ -457,13 +457,14 @@ exports.announceBriefing = onDocumentCreated(
       const batch = db.batch();
       let recipients = 0;
       usersSnap.forEach((userDoc) => {
-        if (userDoc.id === publishedBy) return;
+        if (userDoc.id === publishedBy ||
+          !seesCircle(userDoc.data(), briefing.circle)) return;
         const ref = db.collection("notifications").doc();
         batch.set(ref, {
           recipientId: userDoc.id,
           type: "briefing",
           message: "☕ " + dateLabel + " briefing is up — tap to read.",
-          link: {page: "briefings", params: {}},
+          link: {page: "briefings", params: {circle: briefing.circle}},
           read: false,
           createdAt: FieldValue.serverTimestamp(),
           actorId: publishedBy || "system",

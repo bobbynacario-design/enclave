@@ -8,7 +8,7 @@ import { state } from '../state.js';
 import { escapeHTML, escapeAttr } from '../util/escape.js';
 import { logError } from '../util/log.js';
 import { showToast } from './toast.js';
-import { renderCircleChecks, getCheckedCircles, getInitials } from '../util/circles.js';
+import { renderCircleChecks, getCheckedCircles, getInitials, renderCircleOptions, circleLabel, getVisibleCircles } from '../util/circles.js';
 
 // ─── Modal accessibility ──────────────────────────────────────────────────────
 // Every dialog in the app is a plain div, so dialog semantics, Escape, the
@@ -260,6 +260,12 @@ export const openBriefingImportModal = function() {
   const title = document.createElement('div');
   title.className = 'dialog-title';
   title.textContent = 'Import Briefing';
+  const audience = document.createElement('select');
+  audience.className = 'edit-input';
+  audience.setAttribute('aria-label', 'Briefing audience');
+  audience.innerHTML = '<option value="">Choose audience</option>' + renderCircleOptions(true, state);
+  audience.value = state.activeCircle;
+  audience.disabled = !!state.activeCircle;
 
   const label = document.createElement('label');
   label.textContent = 'Paste Gemini JSON';
@@ -306,17 +312,22 @@ export const openBriefingImportModal = function() {
       return;
     }
 
-    if (!parsed.date || !parsed.markets || !parsed.sections) {
+    if (!parsed || !parsed.date || !parsed.markets || !parsed.sections) {
       showToast('Missing required fields: date, markets, sections.', 'error');
       return;
     }
 
+    if (!getVisibleCircles(state).includes(audience.value)) {
+      showToast('Choose an audience for the briefing.', 'error');
+      return;
+    }
+    if (audience.value === 'all' && !window.confirm('Publish this briefing to everyone in Enclave?')) return;
     publishBtn.disabled = true;
     publishBtn.textContent = 'Publishing...';
 
     parsed.publishedAt  = serverTimestamp();
     parsed.publishedBy  = state.user.uid;
-    parsed.circle       = 'work-network';
+    parsed.circle       = audience.value;
 
     addDoc(collection(db, 'briefings'), parsed).then(function() {
       close();
@@ -331,6 +342,7 @@ export const openBriefingImportModal = function() {
   actions.appendChild(cancelBtn);
   actions.appendChild(publishBtn);
   card.appendChild(title);
+  card.appendChild(audience);
   card.appendChild(label);
   card.appendChild(textarea);
   card.appendChild(actions);
@@ -359,7 +371,7 @@ export const openBriefingDiscussModal = function(briefing, story) {
 
   const title = document.createElement('div');
   title.className = 'dialog-title';
-  title.textContent = 'Discuss in the feed';
+  title.textContent = 'Discuss with ' + (briefing.circle === 'all' ? 'all members' : circleLabel(briefing.circle));
 
   const quote = document.createElement('div');
   quote.textContent = story.headline || '';
@@ -405,11 +417,12 @@ export const openBriefingDiscussModal = function(briefing, story) {
       return;
     }
 
-    // Post into the briefing's circle when the member belongs to it;
-    // otherwise fall back to 'all' so the post rules still allow it.
-    const inCircle = state.isAdmin ||
-      (Array.isArray(state.circles) && state.circles.indexOf(briefing.circle) !== -1);
-    const circle = inCircle ? (briefing.circle || 'all') : 'all';
+    const circle = briefing.circle;
+    if (!getVisibleCircles(state).includes(circle)) {
+      showToast('You no longer have access to this discussion.', 'error');
+      return;
+    }
+    if (circle === 'all' && !window.confirm('Share this discussion with everyone in Enclave?')) return;
     const displayName = state.user.displayName || state.user.email;
     const headline = String(story.headline || '').trim();
 

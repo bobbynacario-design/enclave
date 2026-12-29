@@ -1,6 +1,6 @@
 <div class="page-header">
-  <h1>Feed</h1>
-  <p class="text-muted">What's happening in the enclave.</p>
+  <h1>All posts</h1>
+  <p class="text-muted">Updates from your circles and the wider community.</p>
 </div>
 
 <!-- Compose box -->
@@ -9,7 +9,8 @@
     <div class="compose-avatar" data-slot="compose-avatar"></div>
     <select class="compose-circle" id="composeCircle" aria-label="Post to circle"></select>
   </div>
-  <textarea class="compose-body" id="composeBody" placeholder="Share an insight, ask for input, or offer your expertise..." rows="3"></textarea>
+  <p id="composeAudience" class="audience-note" aria-live="polite"></p>
+  <textarea class="compose-body" id="composeBody" placeholder="What would you like to share?" rows="3"></textarea>
   <div class="compose-prompts" role="group" aria-label="Conversation starters">
     <span class="compose-prompts-label">Start with a prompt</span>
     <div class="compose-prompt-list">

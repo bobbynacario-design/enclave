@@ -48,14 +48,14 @@ import {
 import { writeNotification } from './notifications.js';
 
 // Shell bridge
-import { syncSidebarSelection, syncURLState, getAppURL } from '../util/shell-bridge.js';
+import { syncSidebarSelection, loadPage, getAppURL } from '../util/shell-bridge.js';
 
 var composeDraftTimer = null;
 var COMPOSE_DRAFT_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
 var pendingPostSaves = {};
 
 var getComposeDraftKey = function() {
-  return state.user ? 'enclave_feed_draft_' + state.user.uid : '';
+  return document.getElementById('composeBody')?.dataset.draftKey || '';
 };
 
 var setComposeDraftStatus = function(message) {
@@ -63,8 +63,7 @@ var setComposeDraftStatus = function(message) {
   if (status) status.textContent = message || '';
 };
 
-var clearComposeDraft = function() {
-  var key = getComposeDraftKey();
+var clearComposeDraft = function(key = getComposeDraftKey()) {
   if (!key) return;
   try { localStorage.removeItem(key); } catch (err) {}
 };
@@ -121,6 +120,8 @@ var restoreComposeDraft = function(visibleCircles) {
       clearComposeDraft();
       return;
     }
+    if ((state.activeCircle && draft.circle !== state.activeCircle) ||
+        (draft.circle && !visibleCircles.includes(draft.circle))) return;
     bodyEl.value = draft.body;
     if (visibleCircles.indexOf(draft.circle) !== -1) circleEl.value = draft.circle;
     setComposeDraftStatus('Text draft restored from this device');
@@ -134,6 +135,7 @@ export const initFeedPage = function() {
   var visibleCircles = getVisibleCircles(state);
   var composeCircle = document.getElementById('composeCircle');
   var filterPills = document.querySelector('.filter-pills');
+  clearPhotoAttachments();
 
   if (feedState.filter !== 'saved' && visibleCircles.indexOf(feedState.filter) === -1) {
     feedState.filter = 'all';
@@ -154,6 +156,8 @@ export const initFeedPage = function() {
 
   var bodyEl = document.getElementById('composeBody');
   if (bodyEl) {
+    bodyEl.dataset.draftKey = 'enclave_feed_draft_' + state.user.uid +
+      (state.activeCircle ? '_' + state.activeCircle : '');
     bodyEl.addEventListener('input', queueComposeDraftSave);
     bodyEl.addEventListener('blur', saveComposeDraft);
     bodyEl.addEventListener('keydown', function(e) {
@@ -196,52 +200,31 @@ export const initFeedPage = function() {
   // Photo attachments
   initPhotoAttach();
 
-  if (composeCircle) {
-    composeCircle.innerHTML = renderCircleOptions(true, state);
-  }
-
-  if (composeCircle) {
-    composeCircle.querySelectorAll('option').forEach(function(option) {
-      option.hidden = visibleCircles.indexOf(option.value) === -1;
-    });
-
-    if (visibleCircles.indexOf(composeCircle.value) === -1) {
-      composeCircle.value = 'all';
-    }
-    composeCircle.addEventListener('change', queueComposeDraftSave);
-  }
-
+  const room = state.activeCircle;
+  composeCircle.innerHTML = room
+    ? '<option value="' + escapeAttr(room) + '">' + escapeHTML(circleLabel(room)) + '</option>'
+    : '<option value="">Choose audience</option>' + renderCircleOptions(true, state);
+  composeCircle.disabled = !!room;
   restoreComposeDraft(visibleCircles);
+  const describeAudience = () => {
+    const choice = composeCircle.value;
+    document.getElementById('composeAudience').textContent = !choice ? 'Choose who can see this post.' :
+      choice === 'all' ? 'Everyone in Enclave can see this post.' :
+      'Only ' + circleLabel(choice) + ' can see this post.';
+  };
+  describeAudience();
+  composeCircle.onchange = () => { describeAudience(); queueComposeDraftSave(); };
 
-  if (filterPills) {
+  if (room) {
+    filterPills.hidden = true;
+  } else {
     filterPills.innerHTML = renderCirclePills();
-  }
-
-  document.querySelectorAll('.filter-pills .pill').forEach(function(pill) {
-    pill.hidden = pill.dataset.filter !== 'saved' && visibleCircles.indexOf(pill.dataset.filter) === -1;
-  });
-
-  document.querySelectorAll('.filter-pills .pill').forEach(function(pill) {
-    pill.addEventListener('click', function() {
-      feedState.filter = pill.dataset.filter;
-      feedState.targetPostId = '';
-      feedState.pendingTargetScroll = false;
-      syncURLState();
-      document.querySelectorAll('.filter-pills .pill').forEach(function(p) {
-        p.classList.toggle('active', p === pill);
-      });
-      syncSidebarSelection();
-      if (feedState.filter === 'saved') {
-        ensureSavedPostsLoaded().then(renderFeedList);
-      } else {
-        renderFeedList();
-      }
+    filterPills.querySelectorAll('.pill').forEach(pill => {
+      const id = pill.dataset.filter;
+      pill.classList.toggle('active', id === feedState.filter);
+      pill.onclick = () => loadPage('feed', id === 'saved' ? { view: id } : { circle: id });
     });
-  });
-
-  document.querySelectorAll('.filter-pills .pill').forEach(function(p) {
-    p.classList.toggle('active', p.dataset.filter === feedState.filter);
-  });
+  }
 
   syncSidebarSelection();
   subscribeFeed();
@@ -380,6 +363,12 @@ var handleHtmlFileImport = function(evt) {
 };
 
 // ─── Feed: live subscription ─────────────────────────────────────────────────
+export function leaveFeed() {
+  if (document.getElementById('composeBody')) saveComposeDraft();
+  clearDriveAttachment();
+  clearPhotoAttachments();
+}
+
 var subscribeFeed = function() {
   feedState.livePosts = [];
   feedState.olderPosts = [];
@@ -389,7 +378,7 @@ var subscribeFeed = function() {
 
   var q = query(
     collection(db, 'posts'),
-    where('circle', 'in', getVisibleCircles(state)),
+    where('circle', 'in', state.activeCircle ? [state.activeCircle] : getVisibleCircles(state)),
     orderBy('timestamp', 'desc'),
     limit(FEED_PAGE_SIZE)
   );
@@ -430,9 +419,10 @@ var subscribeFeed = function() {
 var getAllKnownFeedPosts = function() {
   var combined = [];
   var seen = {};
+  const visible = getVisibleCircles(state);
 
   feedState.livePosts.concat(feedState.olderPosts).forEach(function(post) {
-    if (!post || !post.id || seen[post.id]) return;
+    if (!post || !post.id || seen[post.id] || !visible.includes(post.circle)) return;
     seen[post.id] = true;
     combined.push(post);
   });
@@ -503,7 +493,7 @@ var getRenderedFeedPosts = function() {
 var scrollToTargetPost = function() {
   if (!feedState.targetPostId || !feedState.pendingTargetScroll) return;
 
-  var card = document.querySelector('[data-post-id="' + feedState.targetPostId + '"]');
+  var card = document.querySelector('[data-post-id="' + CSS.escape(feedState.targetPostId) + '"]');
   if (!card) return;
 
   feedState.pendingTargetScroll = false;
@@ -519,18 +509,20 @@ var scrollToTargetPost = function() {
 var loadMoreFeedPosts = function() {
   if (feedState.loadingMore || !feedState.lastDoc) return;
 
+  const currentList = document.getElementById('feedList');
   feedState.loadingMore = true;
   renderFeedList();
 
   var q = query(
     collection(db, 'posts'),
-    where('circle', 'in', getVisibleCircles(state)),
+    where('circle', 'in', state.activeCircle ? [state.activeCircle] : getVisibleCircles(state)),
     orderBy('timestamp', 'desc'),
     startAfter(feedState.lastDoc),
     limit(FEED_PAGE_SIZE)
   );
 
   getDocs(q).then(function(snap) {
+    if (!currentList?.isConnected) return;
     var nextPosts = [];
 
     snap.forEach(function(d) {
@@ -549,6 +541,7 @@ var loadMoreFeedPosts = function() {
     logError('Failed to load more posts', err);
     showToast('Failed to load more posts. Check console for details.', 'error');
   }).finally(function() {
+    if (!currentList?.isConnected) return;
     feedState.loadingMore = false;
     ensureTargetPostLoaded().then(function() {
       renderFeedList();
@@ -567,11 +560,19 @@ var handleComposeSubmit = function() {
 
   var body   = bodyEl.value.trim();
   var circle = circleEl.value;
+  if (!getVisibleCircles(state).includes(circle) || (state.activeCircle && state.activeCircle !== circle)) {
+    showToast('Choose an audience before posting.', 'error');
+    circleEl.focus();
+    return;
+  }
+  var draftKey = getComposeDraftKey();
+  var originalBody = bodyEl.value;
   if (!body && !driveAttachment.fileUrl && getPendingPhotoCount() === 0) {
     showToast('Write something, add photos, or attach a file.', 'error');
     return;
   }
 
+  if (circle === 'all' && !window.confirm('Share this post with everyone in Enclave?')) return;
   var displayName = state.user.displayName || state.user.email;
 
   var post = {
@@ -607,12 +608,29 @@ var handleComposeSubmit = function() {
 
   var savePost = function(postData) {
     addDoc(collection(db, 'posts'), postData).then(function() {
+      if (!bodyEl.isConnected) {
+        try {
+          const draft = JSON.parse(localStorage.getItem(draftKey));
+          if (draft?.body.trim() === body && draft.circle === circle) clearComposeDraft(draftKey);
+        } catch {}
+        return;
+      }
+      if (bodyEl.value !== originalBody || circleEl.value !== circle) {
+        saveComposeDraft();
+        restoreSubmit();
+        showToast('Posted to ' + circleLabel(circle) + '.', 'success');
+        return;
+      }
       bodyEl.value = '';
       if (composeDraftTimer) {
         window.clearTimeout(composeDraftTimer);
         composeDraftTimer = null;
       }
-      clearComposeDraft();
+      clearComposeDraft(draftKey);
+      if (circle === 'all') {
+        circleEl.value = '';
+        circleEl.onchange();
+      }
       setComposeDraftStatus('Posted successfully');
       clearDriveAttachment();
       clearPhotoAttachments();
@@ -634,7 +652,7 @@ var handleComposeSubmit = function() {
     } catch (e) {}
   }
 
-  uploadPendingPhotos().then(function(images) {
+  uploadPendingPhotos(circle).then(function(images) {
     if (images.length > 0) {
       post.images = images;
     }
@@ -697,12 +715,7 @@ var renderFeedList = function() {
   var showAllBtn = list.querySelector('[data-show-all-feed]');
   if (showAllBtn) {
     showAllBtn.addEventListener('click', function() {
-      feedState.filter = 'all';
-      syncURLState();
-      document.querySelectorAll('.filter-pills .pill').forEach(function(pill) {
-        pill.classList.toggle('active', pill.dataset.filter === 'all');
-      });
-      renderFeedList();
+      loadPage('feed');
     });
   }
 
@@ -826,7 +839,7 @@ var renderPostComments = function(postId, comments, authorId) {
 
 var renderPostCard = function(p, context) {
   var circleLabelText = p.circle === 'all'
-    ? 'All'
+    ? 'All members'
     : circleLabel(p.circle || 'all');
 
   var time = (p.timestamp && typeof p.timestamp.toDate === 'function')
@@ -892,7 +905,7 @@ var renderPostCard = function(p, context) {
         '<div class="post-meta">' +
           '<div class="post-author">' + nameEsc + '</div>' +
           '<div class="post-submeta">' +
-            '<span class="post-circle">' + circleLabelText + '</span>' +
+            '<span class="post-circle">' + escapeHTML(circleLabelText) + '</span>' +
             '<span class="post-dot">&middot;</span>' +
             '<span class="post-time">' + time + '</span>' +
           '</div>' +
@@ -982,13 +995,9 @@ var handleSharePost = function(postId) {
   });
   if (!post) return;
 
-  var author = post.authorName || 'Someone';
-  var body = String(post.body || '').trim();
-  var summary = body.length > 140
-    ? body.slice(0, 137) + '...'
-    : body;
   var shareURL = getAppURL() + '?page=feed&postId=' + encodeURIComponent(postId);
-  var shareText = author + ' in Enclave: ' + summary;
+  if (post.circle !== 'all') shareURL += '&circle=' + encodeURIComponent(post.circle);
+  var shareText = 'Open this post in Enclave';
 
   if (navigator.share) {
     navigator.share({
@@ -1108,6 +1117,7 @@ var handleCommentSubmit = function(postId, authorId, formEl) {
 
   var ref = doc(db, 'posts', postId);
   var nextComments = null;
+  var postCircle;
   var comment = {
     uid: state.user.uid,
     authorName: state.user.displayName || state.user.email || 'Member',
@@ -1121,6 +1131,7 @@ var handleCommentSubmit = function(postId, authorId, formEl) {
     return tx.get(ref).then(function(snap) {
       if (!snap.exists()) return;
 
+      postCircle = snap.data().circle;
       var current = Array.isArray(snap.data().comments) ? snap.data().comments.slice() : [];
       current.push(comment);
       nextComments = current.slice();
@@ -1136,7 +1147,7 @@ var handleCommentSubmit = function(postId, authorId, formEl) {
     // Notify post author about the comment
     if (authorId && authorId !== state.user.uid) {
       var actor = state.user.displayName || state.user.email || 'Member';
-      writeNotification(authorId, 'post-comment', actor + ' commented on your post', { page: 'feed', params: { postId: postId } });
+      writeNotification(authorId, 'post-comment', actor + ' commented on your post', { page: 'feed', params: { postId: postId, circle: postCircle } });
     }
 
     if (authorId && document.getElementById('profilePosts')) {

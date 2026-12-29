@@ -1,0 +1,28 @@
+<section class="home-view">
+  <header class="home-hero">
+    <div class="home-date"></div>
+    <h1></h1>
+    <div class="home-inbox">
+      <button data-go="notifications">Notifications</button>
+      <button data-go="messages">Messages</button>
+    </div>
+  </header>
+  <section class="home-section home-invites" hidden>
+    <div class="home-heading"><h2>Project invitations</h2></div>
+    <div id="homeInvites" class="home-list" aria-live="polite"></div>
+  </section>
+  <section class="home-section">
+    <div class="home-heading"><h2>Your circles</h2><button data-go="circles">Manage circles &rarr;</button></div>
+    <div class="home-circles"></div>
+  </section>
+  <div class="home-columns">
+    <section class="home-section home-upcoming">
+      <div class="home-heading"><h2>Coming up</h2><button data-go="events">Plans &rarr;</button></div>
+      <div id="homeEvents" class="home-list" aria-live="polite">Loading events…</div>
+    </section>
+    <section class="home-section home-latest">
+      <div class="home-heading"><h2>Recent posts</h2><button data-go="feed">All posts &rarr;</button></div>
+      <div id="homePosts" class="home-list" aria-live="polite">Loading posts…</div>
+    </section>
+  </div>
+</section>

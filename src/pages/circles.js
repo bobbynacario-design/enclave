@@ -32,7 +32,7 @@ import { showToast } from '../ui/toast.js';
 
 import { showConfirmModal } from '../ui/modals.js';
 
-import { refreshCircles } from '../util/shell-bridge.js';
+import { refreshCircles, loadPage } from '../util/shell-bridge.js';
 
 // Every member's user doc, to list who is in each circle. Enclave is small
 // enough that one read beats a query per circle.
@@ -123,8 +123,10 @@ var handleCreate = function() {
     if (result.id && state.circles.indexOf(result.id) === -1) {
       state.circles = state.circles.concat([result.id]);
     }
-    showToast('Created "' + (result.name || name) + '". Add people by email below.', 'success');
-    return refreshCircles();
+    showToast('Circle created. Add people by email.', 'success');
+    return refreshCircles().then(function() {
+      if (result.id && state.currentPage === 'circles') loadPage('circles', { circle: result.id });
+    });
   }).catch(function(err) {
     logError('Failed to create circle', err);
     showToast(circlesErrorMessage(err), 'error');
@@ -138,6 +140,10 @@ var renderCircles = function() {
   var list = document.getElementById('circlesList');
   if (!list) return;
 
+  if (state.activeCircle) {
+    list.innerHTML = renderCircleCard(state.activeCircle);
+    return;
+  }
   renderSetupNotice();
 
   var ids = listVisibleCircles(state).filter(function(id) {
@@ -234,6 +240,14 @@ var renderCircleCard = function(circleId) {
   }
   if (!inside) metaParts.push('You can see it as an admin');
 
+  if (!state.activeCircle) {
+    return '<section class="card circle-card directory-card" data-circle-card="' + escapeAttr(circleId) + '">' +
+      '<button class="directory-open" data-circle-action="open" data-circle-id="' + escapeAttr(circleId) + '">' +
+      '<span class="home-initial">' + escapeHTML(getInitials(name)) + '</span>' +
+      '<span><strong>' + escapeHTML(name) + '</strong><small>' + escapeHTML(metaParts.join(' · ')) + '</small></span>' +
+      '</button>' + actionButton('people', circleId, 'People') + '</section>';
+  }
+
   var titleHTML = renamingId === circleId && isOwner
     ? '<form class="circle-rename" data-rename-form="' + escapeAttr(circleId) + '">' +
         '<label class="sr-only" for="circleRename-' + escapeAttr(circleId) + '">Circle name</label>' +
@@ -247,7 +261,7 @@ var renderCircleCard = function(circleId) {
   // over; on their own, Delete is the way out. The original circles stay
   // with the admin who owns them.
   var canLeave = !!circle && inside && (!isOwner || (!legacy && members.length > 1));
-  var actions = actionButton('open', circleId, 'Open feed');
+  var actions = '';
   if (isOwner && renamingId !== circleId) actions += actionButton('rename', circleId, 'Rename');
   if (canLeave) actions += actionButton('leave', circleId, 'Leave');
   if (isOwner && !legacy) actions += actionButton('delete', circleId, 'Delete', ' data-danger');
@@ -339,6 +353,11 @@ var handleListClick = function(e) {
   var circleId = btn.dataset.circleId;
   var name = circleLabel(circleId);
   var action = btn.dataset.circleAction;
+
+  if (action === 'people') {
+    loadPage('circles', { circle: circleId });
+    return;
+  }
 
   if (action === 'open') {
     window.enclaveGoCircle(circleId);

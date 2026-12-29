@@ -18,6 +18,7 @@ import { state, resourcesState, pickerState } from '../state.js';
 
 // Utilities
 import { escapeHTML, escapeAttr } from '../util/escape.js';
+import { circleLabel, isCircleOwner } from '../util/circles.js';
 import { logError } from '../util/log.js';
 
 // UI helpers
@@ -33,6 +34,10 @@ registerPickerHandler('resource', function(file) {
   pickerState.context = 'feed';
   return true;
 });
+
+// Older resources live in the all-members library. Private libraries have
+// their own paths so old clients and the network digest cannot list them.
+const library = circle => circle ? collection(db, 'circles', circle, 'resources') : collection(db, 'resources');
 
 const RESOURCE_CATEGORIES = {
   podcast: { label: 'Podcast', color: '#E87040' },
@@ -136,7 +141,7 @@ const renderResourceList = function() {
     const bookmarkBtn = '<button type="button" class="resource-icon-button resource-bookmark' + (isSaved ? ' saved' : '') + '" data-bookmark="' + escapeAttr(r.id) + '" ' +
       'aria-label="' + (isSaved ? 'Remove from saved resources' : 'Save resource') + '" aria-pressed="' + (isSaved ? 'true' : 'false') + '"' +
       ((!savedResourcesLoaded || isBookmarkSavePending()) ? ' disabled' : '') + '>' + (isSaved ? '&#9733;' : '&#9734;') + '</button>';
-    const deleteBtn = state.isAdmin
+    const deleteBtn = state.isAdmin || (state.activeCircle && (r.addedBy === state.user.uid || isCircleOwner(state.activeCircle, state)))
       ? '<button type="button" class="resource-icon-button resource-delete" data-id="' + escapeAttr(r.id) + '" aria-label="Delete resource">&#128465;</button>'
       : '';
     return '<div class="resource-card">' +
@@ -188,9 +193,10 @@ const renderResourceList = function() {
   listEl.querySelectorAll('.resource-delete').forEach(function(btn) {
     btn.addEventListener('click', function() {
       const rid = btn.getAttribute('data-id');
+      const target = doc(library(state.activeCircle), rid);
       showConfirmModal('Delete Resource', 'Remove this resource from the library?', 'Delete').then(function(ok) {
         if (!ok) return;
-        deleteDoc(doc(db, 'resources', rid)).catch(function(err) {
+        deleteDoc(target).catch(function(err) {
           logError('Delete resource error', err);
         });
       });
@@ -219,7 +225,10 @@ const wireResourceEmptyActions = function(container) {
 
 export const initResourcesPage = function() {
   savedResourcesLoaded = false;
+  const circle = state.activeCircle;
   const addForm = document.getElementById('resourceAddForm');
+  const label = circle ? circleLabel(circle) : 'All members';
+  addForm.querySelector('p').textContent = 'Sharing with ' + label + '. Linked files keep their existing access settings.';
   const formToggle = document.getElementById('resourceFormToggle');
   const formCancel = document.getElementById('resourceFormCancel');
   if (formToggle && addForm && state.user) {
@@ -281,7 +290,11 @@ export const initResourcesPage = function() {
       }
 
       addBtn.disabled = true;
-      addDoc(collection(db, 'resources'), {
+      if (!circle && !window.confirm('Share this resource with everyone in Enclave?')) {
+        addBtn.disabled = false;
+        return;
+      }
+      addDoc(library(circle), {
         title:       title,
         url:         url,
         description: desc,
@@ -290,12 +303,13 @@ export const initResourcesPage = function() {
         addedByName: state.user.displayName || state.user.email || 'Member',
         createdAt:   serverTimestamp()
       }).then(function() {
+        if (!addForm.isConnected) return;
         document.getElementById('resourceTitle').value = '';
         document.getElementById('resourceUrl').value = '';
         document.getElementById('resourceDesc').value = '';
         document.getElementById('resourceCategory').value = 'general';
         setResourceFormOpen(false);
-        showToast('Resource shared with the network.', 'success');
+        showToast('Resource shared with ' + label + '.', 'success');
       }).catch(function(err) {
         logError('Add resource error', err);
         showToast('Could not share this resource.', 'error');
@@ -308,7 +322,7 @@ export const initResourcesPage = function() {
   // Subscribe to resources collection
   if (resourcesState.unsubscribe) resourcesState.unsubscribe();
 
-  const q = query(collection(db, 'resources'), orderBy('createdAt', 'desc'));
+  const q = query(library(circle), orderBy('createdAt', 'desc'));
   resourcesState.unsubscribe = onSnapshot(q, function(snap) {
     resourcesState.resources = snap.docs.map(function(d) {
       const data = d.data();
@@ -318,5 +332,7 @@ export const initResourcesPage = function() {
     renderResourceList();
   }, function(err) {
     logError('Resources subscribe error', err);
+    const list = document.getElementById('resourceList');
+    if (list) list.textContent = 'This library is unavailable. Please try again.';
   });
 };

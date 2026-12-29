@@ -1,4 +1,4 @@
-export const ASSET_VERSION = 'v173';
+export const ASSET_VERSION = 'v174';
 
 // The three original circles, owned by the owner-admin. Admins can assign
 // these directly; every other circle is created and managed by its members
@@ -19,6 +19,8 @@ export const FEED_PAGE_SIZE = 20;
 export const STRATEGY_APP_URL = 'https://bobbynacario-design.github.io/forensic-bi-strategy/';
 
 export const VALID_PAGES = {
+  home:      true,
+  you:       true,
   feed:      true,
   events:    true,
   members:   true,

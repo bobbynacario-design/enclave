@@ -9,16 +9,27 @@ service firebase.storage {
         request.auth.token.get('email_verified', false) == true;
     }
 
-    // Feed post images. Any signed-in member can view; only the uploading
-    // member can write into their own folder. Files for deleted posts are
-    // removed by the cleanupPostImages Cloud Function (admin SDK).
-    match /post-images/{userId}/{fileName} {
-      allow read: if signedIn();
-      allow create: if signedIn() &&
-        request.auth.uid == userId &&
+    // New uploads include the audience in the path. Do not grant the
+    // uploader permanent read access after leaving a circle.
+    match /post-images/{userId}/{circle}/{fileName} {
+      function visible() {
+        let member = firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+        return member != null && (circle == 'all' ||
+          circle in member.circles ||
+          (circle in ['family', 'work-network', 'hustle-hub'] && member.get('isAdmin', false) == true));
+      }
+      allow get: if signedIn() && visible();
+      allow create: if signedIn() && request.auth.uid == userId && visible() &&
         request.resource.size < 10 * 1024 * 1024 &&
         request.resource.contentType.matches('image/.*');
-      allow update: if false;
+      allow delete: if signedIn() && request.auth.uid == userId;
+    }
+
+    // Older posts already contain token URLs. Do not expose these objects
+    // through directory listing or grant new download URLs to other members.
+    match /post-images/{userId}/{fileName} {
+      allow get: if signedIn() && request.auth.uid == userId;
+      allow create, update: if false;
       allow delete: if signedIn() && request.auth.uid == userId;
     }
 

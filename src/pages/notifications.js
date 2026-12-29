@@ -1,3 +1,4 @@
+import { syncHomeInbox } from './home.js';
 // Firebase
 import {
   doc,
@@ -49,6 +50,7 @@ export const writeNotification = function(recipientId, type, message, link) {
 };
 
 const syncNotificationBadge = function() {
+  syncHomeInbox();
   const count = notificationsState.unreadCount;
 
   document.querySelectorAll('[data-page="notifications"]').forEach(function(link) {

@@ -172,12 +172,13 @@ const withdrawInvite = async (db, batch, email, circleId) => {
   }
 };
 
-const notify = (db, batch, recipientId, caller, message) => {
+const notify = (db, batch, recipientId, caller, message, circleId) => {
   batch.set(db.collection("notifications").doc(), {
     recipientId: recipientId,
     type: "circle",
     message: message,
-    link: {page: "circles", params: {}},
+    link: circleId ? {page: "feed", params: {circle: circleId}} :
+      {page: "circles", params: {}},
     read: false,
     createdAt: FieldValue.serverTimestamp(),
     actorId: caller.uid,
@@ -199,19 +200,19 @@ const destroyCircle = async (db, circle) => {
   }
   await batch.commit();
 
-  // Posts and events can be numerous; recursiveDelete pages through them
-  // and also removes event RSVPs. Post images are cleaned up by the
-  // cleanupPostImages trigger as each post is deleted.
-  const [posts, events] = await Promise.all([
+  // Include event RSVPs, briefing reactions and the private resource
+  // library. The post deletion trigger handles uploaded images.
+  const [posts, events, briefings] = await Promise.all([
     db.collection("posts").where("circle", "==", circle.id).get(),
     db.collection("events").where("circle", "==", circle.id).get(),
+    db.collection("briefings").where("circle", "==", circle.id).get(),
   ]);
-  for (const snap of posts.docs.concat(events.docs)) {
+  for (const snap of posts.docs.concat(events.docs, briefings.docs)) {
     await db.recursiveDelete(snap.ref);
   }
-  await circle.ref.delete();
+  await db.recursiveDelete(circle.ref);
 
-  return {posts: posts.size, events: events.size};
+  return {posts: posts.size, events: events.size, briefings: briefings.size};
 };
 
 // Passes a circle to its longest-standing remaining member, or deletes it
@@ -395,13 +396,14 @@ const inviteToCircle = async (db, caller, data) => {
       batch.update(userDoc.ref, {circles: FieldValue.arrayUnion(circle.id)});
       batch.update(allowRef, {circles: FieldValue.arrayUnion(circle.id)});
       notify(db, batch, userDoc.id, caller, caller.name +
-        " added you to the circle \"" + circle.data.name + "\".");
+        " added you to the circle \"" + circle.data.name + "\".", circle.id);
       batch.set(db.collection("mail").doc(), {
         to: [email],
         createdAt: FieldValue.serverTimestamp(),
         metadata: {type: "circle-added", circleId: circle.id,
           invitedBy: caller.uid},
-        message: buildCircleInviteEmail({circleName: circle.data.name,
+        message: buildCircleInviteEmail({circleId: circle.id,
+          circleName: circle.data.name,
           inviterName: caller.name, email: email, isMember: true}),
       });
       results.push({email: email, status: "added"});
@@ -425,7 +427,8 @@ const inviteToCircle = async (db, caller, data) => {
       createdAt: FieldValue.serverTimestamp(),
       metadata: {type: "circle-invite", circleId: circle.id,
         invitedBy: caller.uid},
-      message: buildCircleInviteEmail({circleName: circle.data.name,
+      message: buildCircleInviteEmail({circleId: circle.id,
+        circleName: circle.data.name,
         inviterName: caller.name, email: email, isMember: false}),
     });
     newInvites.push(email);

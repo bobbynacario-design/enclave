@@ -502,35 +502,6 @@ export var renderShell = function() {
       });
     }
 
-    // Mobile "More" menu toggle
-    var moreBtn = document.getElementById('mobileMoreBtn');
-    var moreMenu = document.getElementById('mobileMoreMenu');
-    if (moreBtn && moreMenu) {
-      moreBtn.addEventListener('click', function(e) {
-        e.stopPropagation();
-        moreMenu.classList.toggle('open');
-      });
-      moreMenu.addEventListener('click', function(e) {
-        e.stopPropagation();
-      });
-
-      // Inject sign-out at bottom of More menu (mobile users have no other way to sign out)
-      moreMenu.insertAdjacentHTML('beforeend',
-        '<hr style="border:0;border-top:1px solid var(--border);margin:8px 0" />' +
-        '<button id="mobileMoreSignOut" class="mobile-more-item" style="color:var(--red);">' +
-          '<span class="mobile-more-icon">⏻</span>' +
-          '<span>Sign out</span>' +
-        '</button>'
-      );
-      var mobileSignOutBtn = document.getElementById('mobileMoreSignOut');
-      if (mobileSignOutBtn) {
-        mobileSignOutBtn.addEventListener('click', function() {
-          moreMenu.classList.remove('open');
-          handleSignOut();
-        });
-      }
-    }
-
     // User profile row
     if (state.user) {
       var nameEl  = document.querySelector('[data-slot="user-name"]');
@@ -538,13 +509,13 @@ export var renderShell = function() {
       var avEl    = document.querySelector('[data-slot="user-avatar"]');
       if (nameEl)  nameEl.textContent  = state.user.displayName || 'Member';
       if (emailEl) emailEl.textContent = state.user.email || '';
+      if (avEl && !state.user.photoURL) avEl.textContent = getInitials(state.user.displayName || state.user.email);
       if (avEl && state.user.photoURL) {
         avEl.style.backgroundImage = 'url(' + escapeAttr(state.user.photoURL) + ')';
       }
 
       document.querySelectorAll('[data-action="open-my-profile"]').forEach(function(btn) {
         btn.addEventListener('click', function() {
-          if (moreMenu) moreMenu.classList.remove('open');
           loadPage('members', { member: state.user.uid });
         });
       });
@@ -583,7 +554,7 @@ export var renderShell = function() {
     loadPanelCircles();
     loadSidebarProjects();
     syncResponsivePanels();
-    loadPage(state.currentPage);
+    loadPage(state.currentPage, { circle: state.activeCircle, view: feedState.filter, postId: feedState.targetPostId });
     openOnboarding();
   }).catch(function(err) {
     logError('Failed to load shell', err);
@@ -600,7 +571,7 @@ var applyAccessChange = function(visibleChanged) {
     btn.hidden = !state.isAdmin;
   });
 
-  // Filtered to a circle that was just revoked — drop back to the full feed.
+  // A revoked room returns to Home through the route access check.
   if (feedState.filter !== 'all' && feedState.filter !== 'saved' && visible.indexOf(feedState.filter) === -1) {
     feedState.filter = 'all';
   }
@@ -610,18 +581,16 @@ var applyAccessChange = function(visibleChanged) {
 
   // Demoted while sitting on the admin page.
   if (!state.isAdmin && state.currentPage === 'admin') {
-    loadPage('feed');
+    loadPage('home');
     return;
   }
 
-  // Feed and Events both build their queries from the circle list, and the
-  // Circles page lists them. Reload the active circle-bound page so revoked
-  // content is removed immediately and newly granted content appears without
-  // requiring a manual navigation.
-  if (visibleChanged &&
-      (state.currentPage === 'feed' || state.currentPage === 'events' ||
-       state.currentPage === 'circles')) {
-    loadPage(state.currentPage);
+  if (visibleChanged) {
+    subscribeBriefingNotifier();
+    loadPanelEvents();
+    if (['home','feed','events','circles','resources','briefings'].includes(state.currentPage)) {
+      loadPage(state.currentPage, { circle: state.activeCircle, view: feedState.filter });
+    }
   }
 };
 
@@ -683,9 +652,13 @@ var subscribeUserDoc = function() {
       state.circles = nextCircles;
 
       var visibleChanged = prevVisible !== getVisibleCircles(state).join(',');
-      loadCircleDirectory().then(function() {
-        applyAccessChange(visibleChanged);
-      });
+      applyAccessChange(visibleChanged);
+      if (visibleChanged) {
+        loadCircleDirectory().then(function() {
+          loadPanelCircles();
+          if (['circles', 'home'].includes(state.currentPage)) loadPage(state.currentPage, { circle: state.activeCircle });
+        });
+      }
     },
     function(err) {
       logError('User doc listener failed', err);
@@ -810,7 +783,7 @@ export var loadPanelCircles = function() {
     return '' +
       '<button type="button" class="panel-circle-btn" data-panel-circle="' + escapeAttr(circleId) + '">' +
         '<span class="panel-circle-title">' + escapeHTML(circleLabel(circleId)) + '</span>' +
-        '<span class="panel-circle-subtitle">Open feed</span>' +
+        '<span class="panel-circle-subtitle">Open circle</span>' +
       '</button>';
   }).join('');
 

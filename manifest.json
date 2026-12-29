@@ -3,7 +3,7 @@
   "name": "Enclave",
   "short_name": "Enclave",
   "description": "Private invite-only community",
-  "start_url": "./?page=feed",
+  "start_url": "./?page=home",
   "scope": "./",
   "display": "standalone",
   "background_color": "#0D1B16",

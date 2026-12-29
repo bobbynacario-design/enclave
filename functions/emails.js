@@ -92,7 +92,7 @@ const buildProjectInviteEmail = (opts) => {
  * Existing members are told they've been added; anyone new is invited to
  * join Enclave with that email address.
  *
- * @param {Object} opts {circleName, inviterName, email, isMember}
+ * @param {Object} opts {circleId, circleName, inviterName, email, isMember}
  * @return {{subject: string, html: string, text: string}} Email message.
  */
 const buildCircleInviteEmail = (opts) => {
@@ -100,7 +100,9 @@ const buildCircleInviteEmail = (opts) => {
   const inviterName = String(opts.inviterName || "An Enclave member");
   const email = String(opts.email || "");
   const isMember = opts.isMember === true;
-  const link = APP_URL + "?page=circles";
+  const link = opts.circleId ?
+    APP_URL + "?page=feed&circle=" + encodeURIComponent(opts.circleId) :
+    APP_URL + "?page=circles";
 
   const subject = isMember ?
     inviterName + " added you to “" + circleName + "” on Enclave" :

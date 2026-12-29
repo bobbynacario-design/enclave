@@ -22,3 +22,45 @@ enclave/
 1. Replace the placeholder values in `firebase.js` with your Firebase project credentials.
 2. Deploy the repo root to GitHub Pages.
 3. For real invite emails, install Firebase's `Trigger Email` extension and point it at the `mail` collection. The admin invite flow now writes outbound email jobs there automatically.
+
+## Circle-first release (v174)
+
+Home opens by default. Existing feed, saved-post, member, message and project links still work.
+A circle link such as `?page=feed&circle=family` opens its Posts tab. The same circle
+parameter works with `events`, `resources`, `briefings` and `circles` (People).
+Projects keep their own membership. Joining a circle grants no project access.
+
+### Rollout
+
+1. Build the new Firestore index on `briefings` by circle and publication date. Wait for it to be ready.
+2. Update the `circles`, `announceBriefing`, `weeklyDigest` and `sendTestDigest` functions.
+3. Publish Firestore and Storage rules before releasing the static app. Storage needs permission to read Firestore membership. Coordinate this with the static release because the old client uses unfiltered briefing queries and the old upload path.
+4. Refresh installed clients. Check a circle invite, an RSVP, a private resource and a photo upload with two separate test accounts.
+
+Existing resources remain in the all-member library. New private resources use
+`circles/{circleId}/resources` and stay out of the network digest. Existing briefings
+follow their saved circle, including editions previously tagged `work-network`.
+Editions missing a circle are excluded until an admin assigns an audience in Firestore.
+The three original circles retain admin access.
+
+New feed photos use `post-images/{uid}/{circle}/{file}`. Storage access checks do
+not revoke existing Firebase download URLs. Anyone given such a URL may still
+use it. Drive links retain the file owner's permissions.
+
+### Local checks
+
+Install the functions dependencies with `npm ci --prefix functions`.
+Use a disposable `demo-enclave` project. The test clears that emulator's Firestore
+data. It needs Node 22, Firebase CLI, Java 21, `firebase` and
+`@firebase/rules-unit-testing`. The browser pass also needs Playwright and Chrome.
+From the repository root, start the emulators in one terminal and run the second
+command in another.
+
+```sh
+firebase emulators:start --project demo-enclave --only firestore,storage --config firebase.test.json
+node tests/circles.cjs --browser
+```
+
+Omit `--browser` for the rules, digest and invitation checks alone. Browser checks
+use local SDK files, a simulated signed-in account and real emulator rules. They
+do not send invitations, deliver push messages or register the service worker.

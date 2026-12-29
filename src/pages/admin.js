@@ -1021,6 +1021,8 @@ var renderTextFeaturesBlock = function() {
 
 var queueInviteEmail = function(email, circles, personalMessage) {
   var inviteURL = getAppURL();
+  var ids = normalizeCircles(circles);
+  if (ids.length === 1) inviteURL += '?page=feed&circle=' + encodeURIComponent(ids[0]);
   var inviterName = (state.user && (state.user.displayName || state.user.email)) || 'Enclave Admin';
   var circleNames = normalizeCircles(circles).map(circleLabel);
   var circleLine = circleNames.length > 0

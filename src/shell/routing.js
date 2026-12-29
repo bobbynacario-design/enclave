@@ -2,6 +2,7 @@
 
 import {
   state,
+  shellState,
   feedState,
   membersState,
   messagesState,
@@ -13,7 +14,9 @@ import {
 
 import { ASSET_VERSION, VALID_PAGES } from '../util/constants.js';
 
-import { getVisibleCircles } from '../util/circles.js';
+import { initHome, initYou } from '../pages/home.js';
+import { escapeHTML } from '../util/escape.js';
+import { circleLabel, getVisibleCircles, listVisibleCircles } from '../util/circles.js';
 
 import { logError } from '../util/log.js';
 
@@ -22,7 +25,7 @@ import {
   resetBriefingsState
 } from '../pages/briefings.js';
 
-import { initFeedPage }          from '../pages/feed.js';
+import { initFeedPage, leaveFeed } from '../pages/feed.js';
 import { initMembersPage }       from '../pages/members.js';
 import { initEventsPage }        from '../pages/events.js';
 import { initAdminPage }         from '../pages/admin.js';
@@ -33,30 +36,55 @@ import { initNotificationsPage } from '../pages/notifications.js';
 import { initCirclesPage }       from '../pages/circles.js';
 
 // ─── Global nav handlers (set at module load time) ────────────────────────────
-window.enclaveGoPage = function(page) {
-  if (page === 'feed') {
-    feedState.filter = 'all';
-    feedState.targetPostId = '';
-    feedState.pendingTargetScroll = false;
-  }
-  loadPage(page);
-};
+window.enclaveGoPage = page => loadPage(page);
+window.enclaveGoCircle = circle => loadPage('feed', { circle });
 
-window.enclaveGoCircle = function(circle) {
-  feedState.filter = circle;
-  feedState.targetPostId = '';
-  feedState.pendingTargetScroll = false;
-  loadPage('feed');
-};
+const roomPages = { feed: 'Posts', events: 'Events', resources: 'Resources', briefings: 'Briefings', circles: 'People' };
+let navigation = 0;
+
+function renderSectionNav(slot, page) {
+  const circle = state.activeCircle;
+  const tabs = circle ? roomPages : { events: 'Events', projects: 'Projects' };
+  if (circle || Object.hasOwn(tabs, page)) {
+    const title = circle ? '<div class="room-title"><button data-directory>All circles</button> / Private circle</div>' +
+      '<h1>' + escapeHTML(circleLabel(circle)) + '</h1>' : '<h1>Plans</h1>';
+    slot.insertAdjacentHTML('afterbegin', '<header class="room-header">' + title +
+      '<nav aria-label="' + (circle ? 'Circle' : 'Plans') + '">' +
+      Object.entries(tabs).map(([id,label]) => '<button data-tab="' + id + '"' +
+        (id === page ? ' aria-current="page"' : '') + '>' + label + '</button>').join('') + '</nav></header>');
+    slot.querySelector('[data-directory]')?.addEventListener('click', () => loadPage('circles'));
+    slot.querySelectorAll('.room-header [data-tab]').forEach(btn => {
+      btn.onclick = () => loadPage(btn.dataset.tab, { circle });
+    });
+  }
+  if (page === 'resources' || page === 'briefings') {
+    const area = document.createElement('label');
+    area.className = 'audience-bar';
+    area.textContent = page === 'resources' ? 'Library' : 'Editions';
+    const select = document.createElement('select');
+    select.className = 'edit-input';
+    select.add(new Option(page === 'resources' ? 'All members' : 'All my circles', ''));
+    for (const id of listVisibleCircles(state)) select.add(new Option(circleLabel(id), id));
+    select.value = circle;
+    select.onchange = () => loadPage(page, { circle: select.value });
+    area.append(select);
+    slot.querySelector('.resource-page-header, .briefing-page-header').after(area);
+  }
+}
 
 // ─── Layout sync ──────────────────────────────────────────────────────────────
 export var syncResponsivePanels = function() {
   var shell = document.querySelector('.shell');
   var rightRail = document.querySelector('.shell-right');
   if (shell) {
-    shell.setAttribute('data-current-page', state.currentPage || 'feed');
+    shell.setAttribute('data-current-page', state.currentPage);
+    shell.classList.toggle('in-room', !!state.activeCircle);
   }
   if (!rightRail) return;
+  if (state.currentPage === 'home' || state.activeCircle) {
+    rightRail.style.display = 'none';
+    return;
+  }
 
   var isCompactLayout = window.matchMedia('(max-width: 1100px)').matches;
   if (isCompactLayout) {
@@ -76,9 +104,9 @@ export var applyURLState = function() {
   var peerId = params.get('peer');
   var memberId = params.get('member');
 
-  if (page && VALID_PAGES[page]) {
-    state.currentPage = page;
-  }
+  state.currentPage = Object.hasOwn(VALID_PAGES, page) ? page : 'home';
+  state.activeCircle = Object.hasOwn(roomPages, state.currentPage) && listVisibleCircles(state).includes(circle) ? circle : '';
+  if (circle && circle !== 'all' && !state.activeCircle) state.currentPage = 'home';
 
   if (state.currentPage === 'projects') {
     var projectId = params.get('projectId');
@@ -117,18 +145,10 @@ export var syncURLState = function() {
   var params = new URLSearchParams(window.location.search);
   params.set('page', state.currentPage);
 
-  if (state.currentPage === 'feed' && feedState.filter !== 'all') {
-    if (feedState.filter === 'saved') {
-      params.set('view', 'saved');
-      params.delete('circle');
-    } else {
-      params.set('circle', feedState.filter);
-      params.delete('view');
-    }
-  } else {
-    params.delete('circle');
-    params.delete('view');
-  }
+  if (state.activeCircle) params.set('circle', state.activeCircle);
+  else params.delete('circle');
+  if (state.currentPage === 'feed' && feedState.filter === 'saved') params.set('view', 'saved');
+  else params.delete('view');
 
   if (state.currentPage === 'feed' && feedState.targetPostId) {
     params.set('postId', feedState.targetPostId);
@@ -172,6 +192,20 @@ export var getAppURL = function() {
 
 // ─── Page loader ──────────────────────────────────────────────────────────────
 export var loadPage = function(page, pageParams) {
+  const ticket = ++navigation;
+  if (state.currentPage === 'feed') leaveFeed();
+  const params = pageParams || {};
+  if (!Object.hasOwn(VALID_PAGES, page)) page = 'home';
+  if (params.circle && params.circle !== 'all' && !listVisibleCircles(state).includes(params.circle)) page = 'home';
+  state.activeCircle = Object.hasOwn(roomPages, page) && params.circle && params.circle !== 'all' ? params.circle : '';
+  if (page === 'feed') {
+    feedState.filter = state.activeCircle || (params.view === 'saved' ? 'saved' : 'all');
+    feedState.targetPostId = params.postId || '';
+    feedState.pendingTargetScroll = !!feedState.targetPostId;
+    if (params.postId) feedState.openComments[params.postId] = true;
+  }
+  if (shellState.unsubscribeHome) shellState.unsubscribeHome();
+  shellState.unsubscribeHome = null;
   var requestedPeerId = page === 'messages'
     ? ((pageParams && pageParams.peer) || messagesState.activePeerId || '')
     : '';
@@ -205,6 +239,8 @@ export var loadPage = function(page, pageParams) {
   var slot = document.querySelector('[data-slot="page"]');
   if (!slot) return;
 
+  slot.replaceChildren();
+  window.scrollTo(0, 0);
   // Highlight active nav link
   syncSidebarSelection();
 
@@ -212,12 +248,16 @@ export var loadPage = function(page, pageParams) {
     if (!res.ok) throw new Error('page HTTP ' + res.status);
     return res.text();
   }).then(function(pageHTML) {
+    if (navigation !== ticket || !slot.isConnected) return;
     slot.innerHTML = pageHTML;
+    renderSectionNav(slot, page);
+    if (page === 'home') shellState.unsubscribeHome = initHome();
+    if (page === 'you') initYou();
 
     // Page-specific init
     if (page === 'feed')          initFeedPage();
     if (page === 'members')       initMembersPage();
-    if (page === 'events')        initEventsPage();
+    if (page === 'events')        initEventsPage(params.eventId);
     if (page === 'admin')         initAdminPage();
     if (page === 'messages')      initMessagesPage();
     if (page === 'projects')      initProjectsPage();
@@ -226,6 +266,7 @@ export var loadPage = function(page, pageParams) {
     if (page === 'notifications') initNotificationsPage();
     if (page === 'circles')       initCirclesPage();
   }).catch(function(err) {
+    if (navigation !== ticket || !slot.isConnected) return;
     logError('Failed to load page ' + page, err);
     slot.innerHTML = '<div class="card"><p class="text-muted">Failed to load ' + page + '.</p></div>';
   });
@@ -233,27 +274,18 @@ export var loadPage = function(page, pageParams) {
 
 // ─── Sidebar selection ────────────────────────────────────────────────────────
 export var syncSidebarSelection = function() {
-  document.querySelectorAll('.sidebar-link[data-page]').forEach(function(btn) {
-    btn.classList.toggle('active', btn.dataset.page === state.currentPage);
-  });
-
-  document.querySelectorAll('.mobile-nav-link[data-page]').forEach(function(btn) {
-    btn.classList.toggle('active', btn.dataset.page === state.currentPage);
-  });
-
-  // Highlight More button when a "more" page is active
-  var morePages = { events: true, members: true, circles: true, resources: true, admin: true, notifications: true };
-  var moreBtn = document.getElementById('mobileMoreBtn');
-  if (moreBtn) moreBtn.classList.toggle('active', !!morePages[state.currentPage]);
-
-  document.querySelectorAll('.mobile-more-item[data-page]').forEach(function(item) {
-    item.classList.toggle('active', item.dataset.page === state.currentPage);
+  const primary = state.activeCircle ? 'circles' :
+    ({ projects: 'events', members: 'you', admin: 'you', notifications: 'you', resources: 'you', briefings: 'you', feed: 'circles' }[state.currentPage] || state.currentPage);
+  document.querySelectorAll('.sidebar-link[data-page], .mobile-nav-link[data-page]').forEach(btn => {
+    const selected = btn.dataset.page === (btn.closest('.sidebar-library') ?
+      (state.activeCircle ? '' : state.currentPage) : primary);
+    btn.classList.toggle('active', selected);
+    if (selected) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
   });
 
   document.querySelectorAll('.sidebar-link[data-circle]').forEach(function(btn) {
-    var isActive = state.currentPage === 'feed' &&
-      feedState.filter !== 'all' &&
-      btn.dataset.circle === feedState.filter;
+    var isActive = btn.dataset.circle === state.activeCircle;
 
     btn.classList.toggle('active', isActive);
   });

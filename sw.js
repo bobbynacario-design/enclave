@@ -1,8 +1,7 @@
 // Enclave Service Worker
 
-// v3: new Member logo and icons (icons are served cache-first, so the old
-// ones would otherwise stick).
-const CACHE_NAME = 'enclave-shell-v3';
+// Circle-first shell
+const CACHE_NAME = 'enclave-shell-v4';
 
 const PRECACHE_URLS = [
   './',
@@ -29,7 +28,10 @@ const PRECACHE_URLS = [
   './src/auth/auth.js',
   './src/shell/routing.js',
   './src/shell/shell.js',
+  './src/pages/home.js',
   './src/pages/feed.js',
+  './src/ui/photoAttach.js',
+  './src/util/push.js',
   './src/pages/members.js',
   './src/pages/events.js',
   './src/pages/messages.js',

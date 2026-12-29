@@ -161,14 +161,15 @@ const compressImage = function(file) {
 // Uploads all pending photos; resolves to the post doc's images array:
 // [{ url, path, w, h }]. The path is kept so the cleanupPostImages
 // Cloud Function can delete the files when the post is deleted.
-export const uploadPendingPhotos = function() {
+export const uploadPendingPhotos = function(circle) {
   if (!pendingPhotos.length) return Promise.resolve([]);
   if (!state.user) return Promise.reject(new Error('not-signed-in'));
 
+  const prefix = 'post-images/' + state.user.uid + '/' + circle + '/';
   const stamp = Date.now();
   return Promise.all(pendingPhotos.map(function(p, i) {
     return compressImage(p.file).then(function(out) {
-      const path = 'post-images/' + state.user.uid + '/' + stamp + '-' + i + '.jpg';
+      const path = prefix + stamp + '-' + i + '.jpg';
       const storageRef = ref(storage, path);
       return uploadBytes(storageRef, out.blob, { contentType: 'image/jpeg' }).then(function() {
         return getDownloadURL(storageRef);

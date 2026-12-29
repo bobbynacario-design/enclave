@@ -285,12 +285,15 @@ const getUpcomingEventsThreshold = function() {
 };
 
 // ─── Right panel: upcoming events ────────────────────────────────────────────
+let panelRequest = 0;
 export const loadPanelEvents = function() {
+  const ticket = ++panelRequest;
   var el = document.getElementById('panelEvents');
   if (!el) {
     return;
   }
 
+  el.textContent = 'Loading events…';
   var q = query(
     collection(db, 'events'),
     where('circle', 'in', getVisibleCircles(state)),
@@ -299,6 +302,7 @@ export const loadPanelEvents = function() {
     limit(4)
   );
   getDocs(q).then(function(snap) {
+    if (ticket !== panelRequest) return;
     var items = [];
     snap.forEach(function(d) {
       var data = d.data();
@@ -336,6 +340,7 @@ export const loadPanelEvents = function() {
       });
     });
   }).catch(function(err) {
+    if (ticket !== panelRequest) return;
     logError('Failed to load panel events', err);
     el.className = 'panel-empty';
     el.textContent = 'Failed to load events.';
@@ -343,9 +348,11 @@ export const loadPanelEvents = function() {
 };
 
 // ─── Events: init ────────────────────────────────────────────────────────────
-export const initEventsPage = function() {
+export const initEventsPage = function(eventId) {
   eventsView = 'upcoming';
-  eventsCircleFilter = 'all';
+  eventsCircleFilter = state.activeCircle || 'all';
+  eventsState.upcoming = [];
+  eventsState.past = [];
   eventsSearch = '';
   if (eventsSearchTimer) window.clearTimeout(eventsSearchTimer);
   eventsSearchTimer = null;
@@ -382,7 +389,7 @@ export const initEventsPage = function() {
     });
   }
 
-  loadEvents();
+  loadEvents(eventId);
 };
 
 const syncEventViewUI = function() {
@@ -411,8 +418,12 @@ const wireEventDiscovery = function() {
         escapeHTML(circleId === 'all' ? 'All circles' : circleLabel(circleId)) +
       '</option>';
     }).join('');
+    circleSelect.value = eventsCircleFilter;
+    circleSelect.disabled = !!state.activeCircle;
     circleSelect.onchange = function() {
       eventsCircleFilter = circleSelect.value;
+      const target = document.getElementById('inlineEvCircle');
+      if (target) target.value = eventCircleIds(state).includes(eventsCircleFilter) && eventsCircleFilter !== 'all' ? eventsCircleFilter : '';
       renderEventsList();
     };
   }
@@ -428,25 +439,26 @@ const wireEventDiscovery = function() {
 };
 
 // ─── Events: load upcoming ───────────────────────────────────────────────────
-const loadEvents = function() {
+const loadEvents = function(eventId) {
   var list = document.getElementById('eventsList');
   if (!list) return;
 
   var threshold = getUpcomingEventsThreshold();
   var upcomingQuery = query(
     collection(db, 'events'),
-    where('circle', 'in', getVisibleCircles(state)),
+    where('circle', 'in', state.activeCircle ? [state.activeCircle] : getVisibleCircles(state)),
     where('date', '>=', threshold),
     orderBy('date', 'asc')
   );
   var pastQuery = query(
     collection(db, 'events'),
-    where('circle', 'in', getVisibleCircles(state)),
+    where('circle', 'in', state.activeCircle ? [state.activeCircle] : getVisibleCircles(state)),
     where('date', '<', threshold),
     orderBy('date', 'asc')
   );
 
   Promise.all([getDocs(upcomingQuery), getDocs(pastQuery)]).then(function(results) {
+    if (!list.isConnected) return;
     var upcoming = [];
     var past = [];
 
@@ -466,7 +478,15 @@ const loadEvents = function() {
     eventsState.upcoming = upcoming;
     eventsState.past = past;
     renderEventsList();
+    if (eventId) {
+      const button = Array.from(list.querySelectorAll('[data-rsvp]')).find(b => b.dataset.rsvp === eventId);
+      if (button) {
+        button.closest('.event-card').scrollIntoView({block:'center'});
+        button.focus({ preventScroll: true });
+      }
+    }
   }).catch(function(err) {
+    if (!list.isConnected) return;
     logError('Failed to load events', err);
     var resultsSummary = document.getElementById('eventsResultsSummary');
     var overview = document.getElementById('eventsOverview');
@@ -677,12 +697,12 @@ const renderEventsList = function() {
     var resetBtn = list.querySelector('[data-reset-events-view]');
     if (resetBtn) resetBtn.onclick = function() {
       eventsView = resetView;
-      eventsCircleFilter = 'all';
+      eventsCircleFilter = state.activeCircle || 'all';
       eventsSearch = '';
       var searchInput = document.getElementById('eventsSearchInput');
       var circleSelect = document.getElementById('eventsCircleFilter');
       if (searchInput) searchInput.value = '';
-      if (circleSelect) circleSelect.value = 'all';
+      if (circleSelect) circleSelect.value = eventsCircleFilter;
       syncEventViewUI();
       renderEventsList();
     };
@@ -871,7 +891,7 @@ const handleRsvp = function(eventId, btn) {
       var evt = allEvents.find(function(e) { return e.id === eventId; });
       if (evt && evt.createdBy && evt.createdBy !== state.user.uid) {
         var actor = state.user.displayName || state.user.email || 'Member';
-        writeNotification(evt.createdBy, 'event-rsvp', actor + ' RSVPed to "' + (evt.title || 'your event') + '"', { page: 'events', params: {} });
+        writeNotification(evt.createdBy, 'event-rsvp', actor + ' RSVPed to your event', { page: 'events', params: {circle: evt.circle, eventId: eventId} });
       }
     }
   }).catch(function(err) {
@@ -884,7 +904,8 @@ const handleRsvp = function(eventId, btn) {
 // Admins add events anywhere; members add them to the circles members
 // started that they're in. The Firestore rules enforce the same split.
 const canCreateEvents = function() {
-  return !!state.user && eventCircleIds(state).length > 0;
+  const ids = eventCircleIds(state);
+  return !!state.user && (state.activeCircle ? ids.includes(state.activeCircle) : ids.length > 0);
 };
 
 const canDeleteEvent = function(ev) {
@@ -896,7 +917,10 @@ const canDeleteEvent = function(ev) {
 };
 
 const renderEventCircleOptions = function() {
-  return eventCircleIds(state).map(function(circleId) {
+  if (state.activeCircle) {
+    return '<option value="' + escapeAttr(state.activeCircle) + '">' + escapeHTML(circleLabel(state.activeCircle)) + '</option>';
+  }
+  return '<option value="">Choose audience</option>' + eventCircleIds(state).map(function(circleId) {
     return '<option value="' + escapeAttr(circleId) + '">' +
       escapeHTML(circleId === 'all' ? 'All members' : circleLabel(circleId)) +
     '</option>';
@@ -1025,6 +1049,11 @@ const handleInlineCreateEvent = function() {
     }
   };
 
+  if (!eventCircleIds(state).includes(circle) || (state.activeCircle && circle !== state.activeCircle)) {
+    showToast('Choose an audience for this event.', 'error');
+    resetBtn();
+    return;
+  }
   if (!title)    { showToast('Title is required.', 'error');    resetBtn(); return; }
   if (!dateVal)  { showToast('Date is required.', 'error');     resetBtn(); return; }
   if (!timeVal)  { showToast('Time is required.', 'error');     resetBtn(); return; }
@@ -1042,6 +1071,10 @@ const handleInlineCreateEvent = function() {
     saveBtn.textContent = 'Creating...';
   }
 
+  if (circle === 'all' && !window.confirm('Share this event with everyone in Enclave?')) {
+    resetBtn();
+    return;
+  }
   addDoc(collection(db, 'events'), {
     title:       title,
     date:        Timestamp.fromDate(combined),

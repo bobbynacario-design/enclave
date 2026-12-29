@@ -1,3 +1,4 @@
+import { syncHomeInbox } from './home.js';
 // Firebase
 import {
   doc,
@@ -143,6 +144,7 @@ var syncMessagesUnreadState = function() {
   });
 
   messagesState.totalUnread = total;
+  syncHomeInbox();
 
   document.querySelectorAll('[data-page="messages"]').forEach(function(link) {
     var badge = link.querySelector('.messages-nav-badge');

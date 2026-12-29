@@ -4,6 +4,7 @@ import {
   collection,
   query,
   orderBy,
+  where,
   limit,
   onSnapshot,
   deleteDoc,
@@ -21,13 +22,16 @@ import { state, briefingsState } from '../state.js';
 // Utilities
 import { escapeHTML, escapeAttr } from '../util/escape.js';
 import { BRIEFING_SECTION_META } from '../util/constants.js';
+import { getVisibleCircles, circleLabel } from '../util/circles.js';
 import { logError } from '../util/log.js';
 
 // UI helpers
 import { showToast } from '../ui/toast.js';
 import { showConfirmModal, openBriefingImportModal, openBriefingDiscussModal } from '../ui/modals.js';
 
-const BRIEFING_READ_KEY = 'enclave_last_briefing_ts';
+const readKey = () => 'enclave_last_briefing_ts_' + state.user.uid;
+let latestAudience = '';
+const audience = id => id === 'all' ? 'All members' : circleLabel(id);
 let selectedBriefingId = '';
 let briefingTopicFilter = 'all';
 let briefingSearch = '';
@@ -183,13 +187,16 @@ const syncBriefingBadge = function() {
   const dot = document.getElementById('briefingUnreadDot');
   if (dot) dot.style.display = briefingsState.hasUnread ? 'inline-block' : 'none';
   const headerBadge = document.getElementById('briefingNewBadge');
-  if (headerBadge) headerBadge.style.display = briefingsState.hasUnread ? 'inline-block' : 'none';
+  if (headerBadge) headerBadge.style.display = briefingsState.hasUnread && (!state.activeCircle || state.activeCircle === latestAudience) ? 'inline-block' : 'none';
 };
 
 export const subscribeBriefingNotifier = function() {
   if (briefingsState.unsubscribeNotifier) briefingsState.unsubscribeNotifier();
+  latestAudience = '';
+  briefingsState.hasUnread = false;
+  syncBriefingBadge();
 
-  const q = query(collection(db, 'briefings'), orderBy('publishedAt', 'desc'), limit(1));
+  const q = query(collection(db, 'briefings'), where('circle', 'in', getVisibleCircles(state)), orderBy('publishedAt', 'desc'), limit(1));
   briefingsState.unsubscribeNotifier = onSnapshot(q, function(snap) {
     if (snap.empty) {
       briefingsState.hasUnread = false;
@@ -197,8 +204,9 @@ export const subscribeBriefingNotifier = function() {
       return;
     }
     const latest = snap.docs[0].data();
+    latestAudience = latest.circle;
     const latestMs = getBriefingPublishedMs(latest);
-    const lastRead = parseInt(localStorage.getItem(BRIEFING_READ_KEY) || '0', 10);
+    const lastRead = parseInt(localStorage.getItem(readKey()) || '0', 10);
     briefingsState.hasUnread = latestMs > lastRead;
     syncBriefingBadge();
   }, function(err) {
@@ -288,7 +296,7 @@ const renderBriefingCard = function(b, visibleSections, isLatest) {
     '<div class="briefing-card-head">' +
       '<div class="briefing-edition-kicker">' + (isLatest ? 'Latest edition' : 'Archive edition') + '</div>' +
       '<div class="briefing-card-title">' + escapeHTML(b.date || 'Untitled') + '</div>' +
-      '<div class="briefing-card-sub">Work Network · Daily Briefing</div>' +
+      '<div class="briefing-card-sub">' + escapeHTML(audience(b.circle)) + ' · Daily Briefing</div>' +
     '</div>' +
     tickers +
     (sections
@@ -296,7 +304,7 @@ const renderBriefingCard = function(b, visibleSections, isLatest) {
       : '<div class="briefing-reader-empty"><div class="empty-state-title">No matching stories</div><p class="empty-state-text">Try another topic or search term.</p><button type="button" class="btn btn-ghost" data-reset-briefing-view>Show all stories</button></div>') +
     watchBox +
     '<div class="briefing-footer">' +
-      '<span class="briefing-footer-tag">' + escapeHTML(b.circle || 'work-network') + '</span>' +
+      '<span class="briefing-footer-tag">' + escapeHTML(audience(b.circle)) + '</span>' +
       '<span class="briefing-footer-tag">Daily Briefing</span>' +
       '<span class="briefing-footer-tag">' + escapeHTML(b.date || '') + '</span>' +
       adminBtn +
@@ -320,7 +328,7 @@ const renderBriefingControls = function(sorted, selected) {
     editionSelect.disabled = false;
     editionSelect.innerHTML = sorted.map(function(b, index) {
       return '<option value="' + escapeAttr(b.id) + '"' + (b.id === selected.id ? ' selected' : '') + '>' +
-        escapeHTML((index === 0 ? 'Latest — ' : '') + (b.date || 'Untitled')) +
+        escapeHTML((index === 0 ? 'Latest — ' : '') + (b.date || 'Untitled') + ' · ' + audience(b.circle)) +
       '</option>';
     }).join('');
   }
@@ -440,7 +448,7 @@ const renderBriefingList = function() {
 const subscribeBriefings = function() {
   if (briefingsState.unsubscribe) briefingsState.unsubscribe();
 
-  const q = query(collection(db, 'briefings'), orderBy('publishedAt', 'desc'), limit(10));
+  const q = query(collection(db, 'briefings'), where('circle', 'in', state.activeCircle ? [state.activeCircle] : getVisibleCircles(state)), orderBy('publishedAt', 'desc'), limit(10));
   briefingsState.unsubscribe = onSnapshot(q, function(snap) {
     briefingsState.briefings = snap.docs.map(function(d) {
       const data = d.data();
@@ -449,7 +457,7 @@ const subscribeBriefings = function() {
     });
     syncReactionSubscriptions();
     renderBriefingList();
-    markBriefingsRead();
+    if (!state.activeCircle || state.activeCircle === latestAudience) markBriefingsRead();
   }, function(err) {
     logError('Briefings subscribe error', err);
     const listEl = document.getElementById('briefingList');
@@ -469,7 +477,7 @@ const markBriefingsRead = function() {
     if (ms > maxMs) maxMs = ms;
   });
   if (maxMs > 0) {
-    localStorage.setItem(BRIEFING_READ_KEY, String(maxMs));
+    localStorage.setItem(readKey(), String(maxMs));
     briefingsState.hasUnread = false;
     syncBriefingBadge();
   }

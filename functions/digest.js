@@ -82,22 +82,15 @@ const dueLabel = (dueDate) => {
  * @param {Object} user User doc data (uid, name, email, circles, isAdmin,
  *     digestOptOut).
  * @param {Object} week Weekly activity: {posts, events, newMembers,
- *     resources, briefingCount, tasksByUser}. Posts/events are filtered
- *     per member by circle; tasksByUser is keyed by uid; the rest are
- *     community-wide.
+ *     resources, briefings, tasksByUser}. Posts, events and briefings
+ *     are filtered by circle. tasksByUser is keyed by uid.
  * @return {?{subject: string, html: string, text: string}} Email message.
  */
 const buildDigest = (user, week) => {
-  const isAdmin = user.isAdmin === true;
-  const own = Array.isArray(user.circles) ? user.circles : [];
-  const visible = {all: true};
-  (isAdmin ? LEGACY_CIRCLES.concat(own) : own).forEach((c) => {
-    visible[c] = true;
-  });
-
-  const posts = week.posts.filter((p) => visible[p.circle || "all"] === true);
-  const events = week.events.filter(
-      (e) => visible[e.circle || "all"] === true);
+  const briefingCount = week.briefings.filter((b) =>
+    seesCircle(user, b.circle)).length;
+  const posts = week.posts.filter((p) => seesCircle(user, p.circle));
+  const events = week.events.filter((e) => seesCircle(user, e.circle));
   const myTasks = (week.tasksByUser && user.uid &&
     week.tasksByUser[user.uid]) || [];
   const overdueCount = myTasks.filter((t) => t.overdue).length;
@@ -107,7 +100,7 @@ const buildDigest = (user, week) => {
     events: events.length,
     members: week.newMembers.length,
     resources: week.resources.length,
-    briefings: week.briefingCount,
+    briefings: briefingCount,
     tasks: myTasks.length,
   };
   const total = counts.posts + counts.events + counts.members +
@@ -200,10 +193,10 @@ const buildDigest = (user, week) => {
         " were added to the library."));
   }
 
-  if (week.briefingCount > 0) {
-    const was = week.briefingCount === 1 ? " was" : " were";
+  if (briefingCount > 0) {
+    const was = briefingCount === 1 ? " was" : " were";
     sections += sectionHtml("Briefings",
-        rowHtml(escapeHtml(plural(week.briefingCount, "daily briefing")) +
+        rowHtml(escapeHtml(plural(briefingCount, "daily briefing")) +
         was + ` published this week &mdash; ` +
         `<a href="${APP_URL}?page=briefings" target="_blank" ` +
         `style="color:#A04A2B;">catch up in the app</a>.`));
@@ -289,9 +282,9 @@ const buildDigest = (user, week) => {
     textLines.push("New members: " + names.join(", "));
     textLines.push("");
   }
-  if (week.briefingCount > 0) {
-    const was = week.briefingCount === 1 ? " was" : " were";
-    textLines.push(plural(week.briefingCount, "daily briefing") + was +
+  if (briefingCount > 0) {
+    const was = briefingCount === 1 ? " was" : " were";
+    textLines.push(plural(briefingCount, "daily briefing") + was +
       " published this week.");
     textLines.push("");
   }
@@ -300,4 +293,9 @@ const buildDigest = (user, week) => {
   return {subject: subject, html: html, text: textLines.join("\n")};
 };
 
-module.exports = {buildDigest};
+// Mirror circle visibility for both the digest and push fan-out.
+const seesCircle = (user, circle) => circle === "all" ||
+  (user.isAdmin === true && LEGACY_CIRCLES.includes(circle)) ||
+  (Array.isArray(user.circles) && user.circles.includes(circle));
+
+module.exports = {buildDigest, seesCircle};

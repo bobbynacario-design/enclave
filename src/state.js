@@ -1,5 +1,6 @@
 export const state = {
-  currentPage:  'feed',
+  currentPage:  'home',
+  activeCircle: '',
   user:         null,
   accessDenied: false,
   isAdmin:      false,
@@ -67,6 +68,7 @@ export const driveAttachment = {
 };
 
 export const shellState = {
+  unsubscribeHome: null,
   unsubscribeOnline:  null,
   unsubscribeUserDoc: null,
   presenceTimer:      null
@@ -100,6 +102,13 @@ export const resetMessagesState = function(fullReset) {
 };
 
 export const resetShellRealtime = function() {
+  if (shellState.unsubscribeHome) shellState.unsubscribeHome();
+  shellState.unsubscribeHome = null;
+  notificationsState.notifications = [];
+  notificationsState.unreadCount = 0;
+  if (feedState.unsubscribe) feedState.unsubscribe();
+  feedState.unsubscribe = null;
+  resetResourcesState();
   if (shellState.unsubscribeOnline) {
     shellState.unsubscribeOnline();
     shellState.unsubscribeOnline = null;

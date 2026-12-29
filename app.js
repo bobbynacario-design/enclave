@@ -95,6 +95,8 @@ onAuthStateChanged(auth, function(user) {
     checkAllowlist(user);
   } else {
     state.user = null;
+    state.activeCircle = '';
+    state.currentPage = 'home';
     state.isAdmin = false;
     state.circles = [];
     adminState.allowlist = [];
@@ -107,10 +109,4 @@ onAuthStateChanged(auth, function(user) {
 // ─── Global event listeners ───────────────────────────────────────────────────
 window.addEventListener('resize', function() {
   syncResponsivePanels();
-});
-
-// Close mobile More menu on outside tap (registered once, not per renderShell)
-document.addEventListener('click', function() {
-  const m = document.getElementById('mobileMoreMenu');
-  if (m) m.classList.remove('open');
 });

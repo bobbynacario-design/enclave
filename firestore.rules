@@ -32,7 +32,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return ownerAdmin() ||
-        (userDocExists() && userData().isAdmin == true);
+        (userDocExists() && userData().get('isAdmin', false) == true);
     }
 
     // The three original circles. Admins can read and assign these. Every
@@ -61,7 +61,7 @@ service cloud.firestore {
     }
 
     function canAccessCircle(circle) {
-      return circle == 'all' ||
+      return (circle == 'all' && userDocExists()) ||
         (isAdmin() && circle in legacyCircles()) ||
         inCircle(circle);
     }
@@ -156,6 +156,16 @@ service cloud.firestore {
       allow get: if inCircle(circleId) ||
         (isAdmin() && circleId in legacyCircles());
       allow list, create, update, delete: if false;
+
+      match /resources/{resourceId} {
+        function inLibrary() {
+          return circleId != 'all' && canAccessCircle(circleId);
+        }
+        allow read: if inLibrary();
+        allow create: if inLibrary() && validResource();
+        allow delete: if inLibrary() && (isAdmin() || ownsCircle(circleId) ||
+          resource.data.addedBy == request.auth.uid);
+      }
     }
 
     match /auditLog/{auditId} {
@@ -262,32 +272,22 @@ service cloud.firestore {
         )
       );
 
-      allow update: if (
-        isAdmin() &&
-        canAccessCircle(resource.data.circle) &&
-        canAccessCircle(request.resource.data.circle)
-      ) || (
-        signedIn() &&
-        resource.data.authorId == request.auth.uid &&
-        request.resource.data.authorId == resource.data.authorId &&
-        request.resource.data.isPinned == resource.data.isPinned &&
-        canAccessCircle(resource.data.circle) &&
-        canAccessCircle(request.resource.data.circle)
-      ) || (
-        signedIn() &&
-        canAccessCircle(resource.data.circle) &&
-        canAccessCircle(request.resource.data.circle) &&
-        request.resource.data.authorId == resource.data.authorId &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reacts']) &&
-        request.resource.data.reacts is list
-      ) || (
-        signedIn() &&
-        canAccessCircle(resource.data.circle) &&
-        canAccessCircle(request.resource.data.circle) &&
-        request.resource.data.authorId == resource.data.authorId &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments']) &&
-        request.resource.data.comments is list
-      );
+      // Editing a post, including pinning or responding, cannot move it
+      // or anybody else's comments into a different audience.
+      allow update: if signedIn() &&
+        request.resource.data.circle == resource.data.circle &&
+        canAccessCircle(resource.data.circle) && (
+          isAdmin() || (
+            request.resource.data.authorId == resource.data.authorId && (
+              (resource.data.authorId == request.auth.uid &&
+                request.resource.data.get('isPinned', false) == resource.data.get('isPinned', false)) ||
+              (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reacts']) &&
+                request.resource.data.reacts is list) ||
+              (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments']) &&
+                request.resource.data.comments is list)
+            )
+          )
+        );
 
       allow delete: if (
         isAdmin() &&
@@ -338,8 +338,7 @@ service cloud.firestore {
     match /projects/{projectId} {
       allow get, list: if isAdmin() || isProjectMember(resource.data) || (
         signedIn() &&
-        resource.data.pendingInvites is list &&
-        request.auth.token.email in resource.data.pendingInvites
+        request.auth.token.email.lower() in resource.data.pendingInvites
       );
 
       allow create: if signedIn() &&
@@ -358,7 +357,7 @@ service cloud.firestore {
         // as a member and removes ONLY their own email from pendingInvites.
         signedIn() &&
         resource.data.pendingInvites is list &&
-        request.auth.token.email in resource.data.pendingInvites &&
+        request.auth.token.email.lower() in resource.data.pendingInvites &&
         request.resource.data.diff(resource.data)
           .affectedKeys().hasOnly(['memberIds', 'memberNames', 'pendingInvites', 'updatedAt']) &&
         // Must add self to memberIds (and only self)
@@ -366,7 +365,7 @@ service cloud.firestore {
         !(request.auth.uid in resource.data.memberIds) &&
         request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1 &&
         // Must remove self from pendingInvites (and only self)
-        !(request.auth.token.email in request.resource.data.pendingInvites) &&
+        !(request.auth.token.email.lower() in request.resource.data.pendingInvites) &&
         request.resource.data.pendingInvites.size() == resource.data.pendingInvites.size() - 1
       ) || (
         signedIn() &&
@@ -484,33 +483,41 @@ service cloud.firestore {
     }
 
     match /briefings/{briefingId} {
-      allow read: if userDocExists();
-      allow create: if isAdmin();
-      allow delete: if isAdmin();
+      allow read: if canAccessCircle(resource.data.circle);
+      allow create: if isAdmin() && canAccessCircle(request.resource.data.circle) &&
+        request.resource.data.publishedBy == request.auth.uid;
+      allow delete: if isAdmin() && canAccessCircle(resource.data.circle);
+
+      function canReadBriefing() {
+        return canAccessCircle(get(/databases/$(database)/documents/briefings/$(briefingId)).data.circle);
+      }
 
       // Per-story reactions: one doc per member, keyed by uid, holding a map
       // of storyKey -> true. Members manage only their own doc; admins may
       // delete any (subcollection cleanup when a briefing is deleted).
       match /reactions/{userId} {
-        allow get, list: if userDocExists();
-        allow create, update: if userDocExists() &&
+        allow get, list: if canReadBriefing();
+        allow create, update: if canReadBriefing() &&
           request.auth.uid == userId &&
           request.resource.data.keys().hasOnly(['stories', 'updatedAt']) &&
           request.resource.data.stories is map;
-        allow delete: if signedIn() &&
+        allow delete: if canReadBriefing() &&
           (request.auth.uid == userId || isAdmin());
       }
     }
 
-    match /resources/{resourceId} {
-      allow get, list: if signedIn();
-
-      allow create: if signedIn() &&
+    function validResource() {
+      return request.resource.data.url.matches('https?://.*') &&
         request.resource.data.title is string &&
         request.resource.data.url is string &&
         request.resource.data.category in ['podcast', 'video', 'legal', 'tool', 'general'] &&
         request.resource.data.addedBy == request.auth.uid;
+    }
 
+    match /resources/{resourceId} {
+      allow read: if userDocExists();
+      allow create: if userDocExists() && validResource() &&
+        !request.resource.data.keys().hasAny(['circle']);
       allow update: if isAdmin();
 
       allow delete: if isAdmin();
@@ -592,7 +599,7 @@ service cloud.firestore {
       allow update: if (
         isAdmin() &&
         canAccessCircle(resource.data.circle) &&
-        canAccessCircle(request.resource.data.circle)
+        request.resource.data.circle == resource.data.circle
       ) || (
         signedIn() &&
         canAccessCircle(resource.data.circle) &&
