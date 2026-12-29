@@ -149,6 +149,33 @@ async function checkAlerts() {
     // Not someone who only just answered, or added it.
     assert.deepEqual(heard(await plan(50, { ben: { timestamp: new Date() } })), ['cleo']);
     assert.deepEqual(heard(await plan(50, { ben: {} }, { createdAt: new Date() })), ['ben']);
+    // The day before, Ben is asked if he hasn't answered. Cleo added it, so she's just reminded.
+    list = await plan(DAY_MIN - 5, {});
+    assert.deepEqual(heard(list), ['ben', 'cleo']);
+    const to = uid => list.find(n => n.recipientId === uid);
+    assert.match(to('ben').message, /^Can you make it\? "Beach day" is .+ \(Manila\) at Subic\.$/);
+    assert.match(to('cleo').message, /^Reminder: /);
+    assert.deepEqual(to('ben').link, { page: 'events', params: { circle: 'trip', eventId: 'trip' } });
+    // Not if he said no, in the last hour, or if he heard about it within the last day.
+    assert.deepEqual(heard(await plan(DAY_MIN - 5, { ben: { going: false } })), ['cleo']);
+    assert.deepEqual(heard(await plan(50, {})), ['cleo']);
+    assert.deepEqual(heard(await plan(DAY_MIN - 5, {}, { createdAt: inMinutes(-10 * 60) })), ['cleo']);
+    assert.deepEqual(heard(await plan(DAY_MIN - 5, {}, { createdAt: inMinutes(-25 * 60) })), ['ben', 'cleo']);
+    // All members: everyone but people removed from Enclave.
+    assert.deepEqual(heard(await plan(DAY_MIN - 5, { ana: { going: false } }, { circle: 'all', createdBy: 'dev' })),
+      ['ben', 'cleo', 'dev']);
+    // Moving it to another time that day doesn't ask twice.
+    const manilaDay = n => new Date(inMinutes(n).getTime() + 8 * 60 * MINUTE).toISOString().slice(0, 10);
+    const [first, second] = [[5, 20], [25, 40]].map(pair => pair.map(n => DAY_MIN - n))
+      .find(([a, b]) => manilaDay(a) === manilaDay(b));
+    await plan(first, {});
+    await triggers.eventReminders.run({});
+    await db.doc('events/trip').update({ date: inMinutes(second) });
+    await triggers.eventReminders.run({});
+    list = await alerts();
+    assert.equal(list.filter(n => n.recipientId === 'ben').length, 1);
+    assert.equal(list.filter(n => n.recipientId === 'cleo').length, 2);
+    await reset();
     // Moving an event reminds people again, about the new time.
     await plan(50, { ben: {} });
     await triggers.eventReminders.run({});

@@ -1,7 +1,7 @@
 "use strict";
 
-// Tells a circle when something is added to it, and reminds people about
-// events they're going to. Each alert is a doc in
+// Tells a circle when something is added to it, reminds people about events
+// they're going to, and asks those who haven't answered. Each alert is a doc in
 // `notifications`, which sendNotificationPush (index.js) turns into a push
 // for members who switched those on.
 
@@ -11,6 +11,7 @@ const {seesCircle} = require("./digest");
 const BATCH_SIZE = 400;
 const ALREADY_EXISTS = 6;
 const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
 
 // The original circles can predate their circle record.
 const LEGACY_NAMES = {
@@ -177,25 +178,31 @@ const announceEventChange = async (db, eventId, before, after, changeId) => {
 
 // A day before, and again within the last hour.
 const REMINDERS = [
-  {key: "day", before: 24 * HOUR, text: (title, when, place) =>
+  {key: "day", before: DAY, text: (title, when, place) =>
     "Reminder: \"" + title + "\" is " + when + " at " + place + "."},
   {key: "soon", before: HOUR, text: (title, when, place) =>
     "Starting soon: \"" + title + "\", " + when + " at " + place + "."},
 ];
+
+const ASK = (title, when, place) =>
+  "Can you make it? \"" + title + "\" is " + when + " at " + place + ".";
 
 /**
  * Reminds the people going, and whoever added the event, that it's coming
  * up. Runs every few minutes. Anyone who answered, or added the event,
  * after a reminder was due already knows, so they don't get that one.
  *
+ * The day before, it also asks everyone who hasn't answered, unless they
+ * only heard about the event in the last day.
+ *
  * @param {Object} db Firestore instance.
  * @return {Promise<number>} How many reminders are due right now.
  */
-const remindGoing = async (db) => {
+const sendEventReminders = async (db) => {
   const now = Date.now();
   const events = await db.collection("events")
       .where("date", ">", new Date(now))
-      .where("date", "<=", new Date(now + 24 * HOUR))
+      .where("date", "<=", new Date(now + DAY))
       .get();
 
   let reminded = 0;
@@ -220,18 +227,33 @@ const remindGoing = async (db) => {
       }
 
       const audience = await loadAudience(db, event.circle, "");
+      const details = [String(event.title || "an event"),
+        manilaTime(starts), String(event.location || "TBD")];
+      const alert = (text) => ({
+        type: "event-reminder",
+        message: text(...details),
+        link: {page: "events",
+          params: {circle: event.circle, eventId: doc.id}},
+        actorId: "system",
+        actorName: "Event reminder",
+      });
+
       // The start time is in the key, so a moved event reminds again.
       reminded += await send(db,
           "remind-" + reminder.key + "_" + doc.id + "_" + starts,
-          audience.uids.filter((uid) => going.has(uid)), {
-            type: "event-reminder",
-            message: reminder.text(String(event.title || "an event"),
-                manilaTime(starts), String(event.location || "TBD")),
-            link: {page: "events",
-              params: {circle: event.circle, eventId: doc.id}},
-            actorId: "system",
-            actorName: "Event reminder",
-          });
+          audience.uids.filter((uid) => going.has(uid)),
+          alert(reminder.text));
+
+      // Asked once for each day the event is set for, so moving it by an
+      // hour doesn't ask again. Manila is UTC+8 all year.
+      if (reminder.key === "day" &&
+          !(toMillis(event.createdAt) > due - DAY)) {
+        const day = new Date(starts + 8 * HOUR).toISOString().slice(0, 10);
+        reminded += await send(db, "ask_" + doc.id + "_" + day,
+            audience.uids.filter((uid) =>
+              !answered.has(uid) && uid !== event.createdBy),
+            alert(ASK));
+      }
     }
   }
   return reminded;
@@ -241,5 +263,5 @@ module.exports = {
   announcePost,
   announceEvent,
   announceEventChange,
-  remindGoing,
+  sendEventReminders,
 };

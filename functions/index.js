@@ -14,8 +14,12 @@ const {getMessaging} = require("firebase-admin/messaging");
 const {getStorage} = require("firebase-admin/storage");
 const {buildDigest, seesCircle} = require("./digest");
 const {buildProjectInviteEmail} = require("./emails");
-const {announcePost, announceEvent, announceEventChange, remindGoing} =
-  require("./alerts");
+const {
+  announcePost,
+  announceEvent,
+  announceEventChange,
+  sendEventReminders,
+} = require("./alerts");
 
 initializeApp();
 
@@ -241,7 +245,8 @@ exports.taskReminders = onSchedule(
 );
 
 // Every 15 minutes: remind people about events they're going to, a day
-// before and again within the last hour (see alerts.js).
+// before and again within the last hour. The day before, also ask everyone
+// who hasn't answered (see alerts.js).
 exports.eventReminders = onSchedule(
     {
       schedule: "*/15 * * * *",
@@ -249,7 +254,7 @@ exports.eventReminders = onSchedule(
       region: "asia-southeast1",
     },
     async () => {
-      const reminded = await remindGoing(db);
+      const reminded = await sendEventReminders(db);
       logger.info("Event reminders checked", {reminded: reminded});
     },
 );

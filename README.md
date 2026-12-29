@@ -85,9 +85,10 @@ still counts only people going. A "can't go" is an RSVP with `going: false`;
 older RSVPs have no `going` field and mean going.
 
 `eventReminders` runs every 15 minutes. It reminds the people going, and whoever
-added the event, a day before it starts and again within the last hour. People
-who can't go or haven't answered aren't reminded. A new time alerts people who
-couldn't make the old one.
+added the event, a day before it starts and again within the last hour. The day
+before, it also asks everyone who hasn't answered "Can you make it?", once, unless
+the event was added within the day before that. People who can't go aren't reminded
+or asked. A new time alerts people who couldn't make the old one.
 
 Deploy the `eventReminders` and `announceEventChange` functions, then push the
 static app. The Firestore rules don't change.
