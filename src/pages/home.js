@@ -8,7 +8,7 @@ import { pollStatus } from '../ui/poll.js';
 import { loadPage } from '../util/shell-bridge.js';
 import { handleSignOut } from '../auth/auth.js';
 import { logError } from '../util/log.js';
-import { enablePush, setAlertsDeclined, shouldOfferAlerts } from '../util/push.js';
+import { enablePush, getAlertsOffer, setAlertsDeclined } from '../util/push.js';
 import { showToast } from '../ui/toast.js';
 
 const audience = id => id === 'all' ? 'All members' : circleLabel(id);
@@ -46,12 +46,17 @@ function postRow(post, id) {
     (pollStatus(post) ? '<span class="home-rsvp">' + pollStatus(post) + '</span>' : '') + '</button>';
 }
 
-// Offers alerts when this device could get them but doesn't.
+// Offers alerts when this device could get them but doesn't. On an iPhone or
+// iPad browser it shows how to add Enclave to the Home Screen instead.
 function initAlertsCard(view) {
   const card = view.querySelector('.home-alerts');
   const turnOn = card.querySelector('[data-alerts="on"]');
+  const steps = card.querySelector('[data-alerts="steps"]');
   const refresh = async () => {
-    card.hidden = !await shouldOfferAlerts();
+    const offer = await getAlertsOffer();
+    steps.hidden = offer !== 'home-screen';
+    turnOn.hidden = !steps.hidden;
+    card.hidden = !offer;
   };
   const close = () => view.querySelector('.home-inbox button').focus({ preventScroll: true });
 
@@ -69,7 +74,7 @@ function initAlertsCard(view) {
     setAlertsDeclined(true);
     card.hidden = true;
     close();
-    showToast('You can turn alerts on later in Edit Profile.', 'success');
+    if (steps.hidden) showToast('You can turn alerts on later in Edit Profile.', 'success');
   });
   refresh();
 }

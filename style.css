@@ -7259,10 +7259,13 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
   border-left: 3px solid var(--accent);
   border-radius: 16px;
 }
-.home-alerts[hidden] { display: none; }
+.home-alerts[hidden], .home-alerts [hidden] { display: none; }
 .home-alerts div { flex: 1; min-width: 0; }
 .home-alerts h2 { font: 600 16px var(--sans); }
-.home-alerts p { margin-top: 4px; font-size: 14px; color: var(--text-muted); }
+.home-alerts p, .home-alerts ol { margin-top: 4px; font-size: 14px; color: var(--text-muted); }
+.home-alerts ol { padding-left: 20px; list-style: decimal; }
+.home-alerts li { margin-top: 6px; }
+.home-alerts strong { color: var(--text); font-weight: 600; }
 @media (max-width: 720px) {
   .home-alerts { flex-wrap: wrap; }
   .home-alerts div { flex-basis: 100%; }

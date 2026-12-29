@@ -349,18 +349,65 @@ async function browserCheck(env) {
       assert.equal(await page.evaluate(() => import('/src/util/push.js').then(m => m.getPushSupport())),support);
       assert.equal(await card.isVisible(),shown);
     };
+    // In an iPhone or iPad browser, which has no Notification, the card explains the Home Screen instead.
+    const steps = find('[data-alerts="steps"]'), turnOn = find('[data-alerts="on"]');
+    const pretend = device => page.evaluate(({userAgent, touch = 0, standalone, push = false, old = false}) => {
+      window.realApis ??= {Notification, CompressionStream};
+      const set = (target, name, value) => Object.defineProperty(target,name,{value,configurable:true,writable:true});
+      set(navigator,'userAgent',userAgent);
+      set(navigator,'maxTouchPoints',touch);
+      set(navigator,'standalone',standalone);
+      for (const [name, here] of [['Notification',push],['CompressionStream',!old]]) {
+        if (here) set(window,name,window.realApis[name]);
+        else delete window[name];
+      }
+    }, device);
+    const iPhone = {userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) Safari/604.1',touch:5};
+    const mac = {userAgent:'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15'};
+    const showsSteps = async () => assert.deepEqual([await steps.isVisible(),await turnOn.isVisible()],[true,false]);
+    await pretend({...mac,touch:5});   // an iPad asking for desktop sites
+    await openHome('unsupported',true);
+    await showsSteps();
+    await pretend(mac);
+    await openHome('unsupported',false);
+    await pretend({userAgent:'Mozilla/5.0 (Linux; Android 15) SomeBrowser/1',touch:5});
+    await openHome('unsupported',false);
+    await pretend({...iPhone,old:true});   // before iOS 16.4 the steps wouldn't help
+    await openHome('unsupported',false);
+    await pretend({...iPhone,standalone:true,push:true});   // opened from the Home Screen
+    await openHome('off',true);
+    assert.deepEqual([await steps.isVisible(),await turnOn.isVisible()],[false,true]);
+    await pretend(iPhone);
+    await openHome('unsupported',true);
+    await showsSteps();
+    await page.locator('.toast').first().waitFor({state:'detached'});
+    await checkWidth();
+    await capture('alerts-iphone');
+    await page.setViewportSize({width:1024,height:768});
+    await checkWidth();
+    await capture('alerts-ipad');
+    await page.setViewportSize({width:375,height:812});
+    await card.getByText('No thanks').click();
+    await card.waitFor({state:'hidden'});
+    assert.equal(await page.locator('.toast').count(),0);   // Edit Profile can't turn them on here
+    await openHome('unsupported',false);
+    await page.evaluate(() => {
+      for (const name of ['userAgent','maxTouchPoints','standalone']) delete navigator[name];
+      Object.assign(window,window.realApis);
+      return import('/src/util/push.js').then(m => m.setAlertsDeclined(false));
+    });
     await page.evaluate(() => Object.defineProperty(Notification,'permission',{value:'denied',configurable:true}));
     await openHome('denied',false);
     await page.evaluate(() => { delete Notification.permission; });
     await page.evaluate(() => Object.defineProperty(Notification,'permission',{value:'granted',configurable:true}));
     await openHome('off',true);
     // Home resets its plain buttons; these two keep the shared button style.
-    const look = name => card.getByText(name).evaluate(el => {
+    const look = button => button.evaluate(el => {
       const style = getComputedStyle(el);
       return [style.backgroundColor !== 'rgba(0, 0, 0, 0)', style.borderStyle];
     });
-    assert.deepEqual(await look('Turn on'),[true,'none']);
-    assert.deepEqual(await look('No thanks'),[false,'solid']);
+    assert.deepEqual(await look(turnOn),[true,'none']);
+    assert.deepEqual(await look(find('[data-alerts="no"]')),[false,'solid']);
     await page.locator('.toast').first().waitFor({state:'detached'});
     await checkWidth();
     await capture('alerts-card-mobile');
@@ -397,12 +444,12 @@ async function browserCheck(env) {
     await openHome('off',true);
     // A failed try leaves the card up to try again.
     await page.evaluate(() => { Notification.requestPermission = async () => 'default'; });
-    await card.getByText('Turn on').click();
+    await turnOn.click();
     await find('body').getByText('Notification permission denied.').waitFor();
-    await card.getByText('Turn on', {exact:true}).waitFor();
+    await turnOn.getByText('Turn on', {exact:true}).waitFor();
     await page.evaluate(() => { Notification.requestPermission = async () => 'granted'; });
     await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({fcmTokens:[]}));
-    await card.getByText('Turn on').click();
+    await turnOn.click();
     await card.waitFor({state:'hidden'});
     assert.deepEqual(await tokens(),['this-device']);
     await openHome('on',false);

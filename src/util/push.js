@@ -74,13 +74,27 @@ export var setAlertsDeclined = function(declined) {
   } catch (err) {}
 };
 
-// Whether Home should offer alerts: this device could get them, doesn't, and
-// nobody has said no.
-export var shouldOfferAlerts = async function() {
+// iPhones and iPads only allow pushes when Enclave is opened from the Home
+// Screen, from iOS 16.4 on. CompressionStream arrived in that same version,
+// so it rules out older ones. iPads can call themselves Macs, but Macs have
+// no touch screen.
+var needsHomeScreen = function() {
+  var isApple = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  return isApple && !navigator.standalone && 'CompressionStream' in window;
+};
+
+// What Home should offer someone who isn't getting alerts on this device:
+//   'turn-on'     — they can be turned on right here
+//   'home-screen' — Enclave has to be added to the Home Screen first
+//   ''            — nothing: they're on, blocked, impossible or turned down
+export var getAlertsOffer = async function() {
   try {
-    if (localStorage.getItem(declinedKey())) return false;
+    if (localStorage.getItem(declinedKey())) return '';
   } catch (err) {}
-  return await getPushSupport() === 'off';
+  var support = await getPushSupport();
+  if (support === 'off') return 'turn-on';
+  return support === 'unsupported' && needsHomeScreen() ? 'home-screen' : '';
 };
 
 // Request permission, get FCM token, save to user doc.

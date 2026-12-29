@@ -111,8 +111,10 @@ Home offers "Get alerts on this device" to anyone whose device could get pushes 
 isn't registered. "No thanks" hides it for that person on that device, and so does
 turning notifications off in Edit Profile. Turning them on clears that, so the card
 comes back if signing out stops the pushes. It stays hidden where notifications are
-blocked or the browser can't do them, which includes iPhones until Enclave is added to
-the Home Screen.
+blocked or the browser can't do them.
+
+iPhones and iPads (16.4 or later) only allow pushes when Enclave is opened from the
+Home Screen. In a browser there, the card shows how to add it instead (v182).
 
 App only: push the static app. No functions or rules change.
 
