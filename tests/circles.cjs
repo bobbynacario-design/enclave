@@ -278,6 +278,27 @@ async function browserCheck(env) {
     await find('[data-circle-card="trip"]').waitFor();
     await click('[data-circle-card="trip"] [data-circle-action="people"]');
     await find('[data-invite-form="trip"]').waitFor();
+    const muted = async () => {
+      let data;
+      await env.withSecurityRulesDisabled(async c => { data = (await c.firestore().doc('users/maya').get()).data(); });
+      return data.mutedCircles;
+    };
+    await click('[data-circle-action="mute"]');
+    await find('[data-circle-action="unmute"]').waitFor();
+    await find('.circle-card').getByText("You won't get alerts for new posts, polls or events here.").waitFor();
+    assert.deepEqual(await muted(),['trip']);
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.circleAction),'unmute');
+    await checkWidth();
+    await capture('mute-mobile');
+    await click('.mobile-nav [data-page="circles"]');
+    await find('[data-circle-card="trip"]').getByText('Muted').waitFor();
+    assert.ok(!(await find('[data-circle-card="music"]').innerText()).includes('Muted'));
+    await checkWidth();
+    await capture('mute-list');
+    await click('[data-circle-card="trip"] [data-circle-action="people"]');
+    await click('[data-circle-action="unmute"]');
+    await find('[data-circle-action="mute"]').waitFor();
+    assert.deepEqual(await muted(),[]);
     await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({onboardingCompleted:false}));
     await page.goto(url+'?page=feed&circle=trip');
     await click('#onboardingNext');

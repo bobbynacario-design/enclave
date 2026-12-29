@@ -1,11 +1,15 @@
 // Circles page — start a circle, choose who's in it, leave or delete it.
 // Every change goes through the `circles` Cloud Function (circles-api.js),
-// which keeps each member's two copies of their circle list in step; this
-// page only reads.
+// which keeps each member's two copies of their circle list in step. Muting
+// is the exception: it's a setting on your own user doc.
 
 import {
   collection,
-  getDocs
+  doc,
+  getDocs,
+  updateDoc,
+  arrayUnion,
+  arrayRemove
 } from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js';
 
 import { db } from '../../firebase.js';
@@ -197,6 +201,11 @@ var membersOf = function(circleId) {
   });
 };
 
+var isMuted = function(circleId) {
+  var me = people.find(function(p) { return state.user && p.uid === state.user.uid; });
+  return !!me && Array.isArray(me.mutedCircles) && me.mutedCircles.indexOf(circleId) !== -1;
+};
+
 var personName = function(person) {
   return person.name || person.displayName || person.email || 'Member';
 };
@@ -239,6 +248,8 @@ var renderCircleCard = function(circleId) {
     metaParts.push('Looked after by ' + ownerName);
   }
   if (!inside) metaParts.push('You can see it as an admin');
+  var muted = isMuted(circleId);
+  if (muted) metaParts.push('Muted');
 
   if (!state.activeCircle) {
     return '<section class="card circle-card directory-card" data-circle-card="' + escapeAttr(circleId) + '">' +
@@ -261,7 +272,9 @@ var renderCircleCard = function(circleId) {
   // over; on their own, Delete is the way out. The original circles stay
   // with the admin who owns them.
   var canLeave = !!circle && inside && (!isOwner || (!legacy && members.length > 1));
-  var actions = '';
+  var actions = muted
+    ? actionButton('unmute', circleId, 'Unmute alerts')
+    : actionButton('mute', circleId, 'Mute alerts');
   if (isOwner && renamingId !== circleId) actions += actionButton('rename', circleId, 'Rename');
   if (canLeave) actions += actionButton('leave', circleId, 'Leave');
   if (isOwner && !legacy) actions += actionButton('delete', circleId, 'Delete', ' data-danger');
@@ -309,12 +322,38 @@ var renderCircleCard = function(circleId) {
         '</div>' +
         '<div class="circle-card-actions">' + actions + '</div>' +
       '</div>' +
+      (muted
+        ? '<p class="form-help">You won\'t get alerts for new posts, polls or events here. ' +
+            'You\'ll still hear about events you\'re going to and replies to your posts.</p>'
+        : '') +
       (peopleHTML ? '<ul class="circle-people">' + peopleHTML + '</ul>' : '') +
       inviteHTML +
     '</section>';
 };
 
 // ─── Actions ──────────────────────────────────────────────────────────────────
+// The alert functions skip circles on this list (functions/alerts.js).
+var setMuted = function(btn, circleId, muted) {
+  btn.disabled = true;
+  updateDoc(doc(db, 'users', state.user.uid), {
+    mutedCircles: muted ? arrayUnion(circleId) : arrayRemove(circleId)
+  }).then(function() {
+    var me = people.find(function(p) { return p.uid === state.user.uid; });
+    if (me) {
+      me.mutedCircles = (me.mutedCircles || []).filter(function(id) { return id !== circleId; })
+        .concat(muted ? [circleId] : []);
+    }
+    renderCircles();
+    var next = document.querySelector('[data-circle-action="' + (muted ? 'unmute' : 'mute') + '"]');
+    if (next) next.focus();
+    showToast((muted ? 'Muted "' : 'Unmuted "') + circleLabel(circleId) + '".', 'success');
+  }).catch(function(err) {
+    logError('Failed to change mute', err);
+    btn.disabled = false;
+    showToast('Could not save that. Try again.', 'error');
+  });
+};
+
 var dropCircleLocally = function(circleId) {
   state.circles = state.circles.filter(function(id) { return id !== circleId; });
 };
@@ -361,6 +400,11 @@ var handleListClick = function(e) {
 
   if (action === 'open') {
     window.enclaveGoCircle(circleId);
+    return;
+  }
+
+  if (action === 'mute' || action === 'unmute') {
+    setMuted(btn, circleId, action === 'mute');
     return;
   }
 

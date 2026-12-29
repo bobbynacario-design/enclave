@@ -39,9 +39,9 @@ const manilaTime = (ms) => new Intl.DateTimeFormat("en-US", {
   minute: "2-digit",
 }).format(new Date(ms)) + " (Manila)";
 
-// Who can see this circle, and the name of whoever acted. A member removed
-// from Enclave keeps a user doc but loses their allowlist entry, so both
-// are checked.
+// Who can see this circle, which of them are `listening` (haven't muted
+// it), and the name of whoever acted. A member removed from Enclave keeps a
+// user doc but loses their allowlist entry, so both are checked.
 const loadAudience = async (db, circle, actorId) => {
   const [usersSnap, allowSnap] = await Promise.all([
     db.collection("users").get(),
@@ -50,6 +50,7 @@ const loadAudience = async (db, circle, actorId) => {
   const invited = new Set(allowSnap.docs.map((d) => d.id.toLowerCase()));
   let actorName = "";
   const uids = [];
+  const listening = [];
   usersSnap.forEach((doc) => {
     const user = doc.data() || {};
     if (doc.id === actorId) {
@@ -57,9 +58,15 @@ const loadAudience = async (db, circle, actorId) => {
     } else if (invited.has(String(user.email || "").toLowerCase()) &&
         seesCircle(user, circle)) {
       uids.push(doc.id);
+      const muted = Array.isArray(user.mutedCircles) ? user.mutedCircles : [];
+      if (!muted.includes(circle)) listening.push(doc.id);
     }
   });
-  return {uids: uids, actorName: actorName || "A member"};
+  return {
+    uids: uids,
+    listening: listening,
+    actorName: actorName || "A member",
+  };
 };
 
 // Writes one alert per person. Ids are fixed by `key`, so when a trigger is
@@ -98,7 +105,7 @@ const announcePost = async (db, postId, post) => {
     circleName(db, post.circle),
     loadAudience(db, post.circle, post.authorId),
   ]);
-  return send(db, "post_" + postId, audience.uids, {
+  return send(db, "post_" + postId, audience.listening, {
     type: "circle-post",
     message: audience.actorName +
       (post.poll ? " started a poll in " : " posted in ") + name + ".",
@@ -123,7 +130,7 @@ const announceEvent = async (db, eventId, event) => {
     circleName(db, event.circle),
     loadAudience(db, event.circle, event.createdBy),
   ]);
-  return send(db, "event_" + eventId, audience.uids, {
+  return send(db, "event_" + eventId, audience.listening, {
     type: "circle-event",
     message: audience.actorName + " added \"" +
       String(event.title || "an event") + "\" to " + name + ": " +
@@ -136,8 +143,9 @@ const announceEvent = async (db, eventId, event) => {
 
 /**
  * Alerts the people going, and whoever added the event, when its time or
- * place changes. A new time also goes to people who couldn't make the old
- * one. RSVPs and wording edits stay quiet.
+ * place changes, even if they've muted the circle. A new time also goes to
+ * people who couldn't make the old one, unless they've muted it. RSVPs and
+ * wording edits stay quiet.
  *
  * @param {Object} db Firestore instance.
  * @param {string} eventId Event doc id.
@@ -158,10 +166,15 @@ const announceEventChange = async (db, eventId, before, after, changeId) => {
     db.collection("events").doc(eventId).collection("rsvps").get(),
     loadAudience(db, after.circle, after.updatedBy),
   ]);
-  const involved = new Set(rsvps.docs
-      .filter((d) => moved || d.data().going !== false)
-      .map((d) => d.id));
+  const answered = (going) => rsvps.docs
+      .filter((d) => (d.data().going !== false) === going)
+      .map((d) => d.id);
+  const involved = new Set(answered(true));
   involved.add(after.createdBy);
+  if (moved) {
+    answered(false).filter((uid) => audience.listening.includes(uid))
+        .forEach((uid) => involved.add(uid));
+  }
 
   return send(db, "change_" + String(changeId).replace(/\W/g, "-"),
       audience.uids.filter((uid) => involved.has(uid)), {
@@ -193,7 +206,7 @@ const ASK = (title, when, place) =>
  * after a reminder was due already knows, so they don't get that one.
  *
  * The day before, it also asks everyone who hasn't answered, unless they
- * only heard about the event in the last day.
+ * only heard about the event in the last day or have muted the circle.
  *
  * @param {Object} db Firestore instance.
  * @return {Promise<number>} How many reminders are due right now.
@@ -250,7 +263,7 @@ const sendEventReminders = async (db) => {
           !(toMillis(event.createdAt) > due - DAY)) {
         const day = new Date(starts + 8 * HOUR).toISOString().slice(0, 10);
         reminded += await send(db, "ask_" + doc.id + "_" + day,
-            audience.uids.filter((uid) =>
+            audience.listening.filter((uid) =>
               !answered.has(uid) && uid !== event.createdBy),
             alert(ASK));
       }

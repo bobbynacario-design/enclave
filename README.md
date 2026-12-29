@@ -93,6 +93,18 @@ or asked. A new time alerts people who couldn't make the old one.
 Deploy the `eventReminders` and `announceEventChange` functions, then push the
 static app. The Firestore rules don't change.
 
+## Muting a circle (v180)
+
+Anyone can mute a circle from its People tab. The choice is saved in `mutedCircles`
+on their own user doc. A muted circle sends them no alerts for new posts, polls or
+events, and no "Can you make it?". Reminders and changes for events they're going to
+or added still arrive, and so do replies to their posts. Briefing alerts aren't
+affected. All members can't be muted.
+
+Deploy the `announcePost`, `announceEvent`, `announceEventChange` and
+`eventReminders` functions, then push the static app. The Firestore rules don't
+change.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.

@@ -79,6 +79,10 @@ async function checkRules(as) {
   await ben.doc('events/dinner/rsvps/ben').set({ uid: 'ben', going: false });
   await assertFails(ben.doc('events/dinner/rsvps/ana').set({ uid: 'ana', going: false }));
   await assertFails(cleo.doc('events/dinner/rsvps/cleo').set({ uid: 'cleo', going: false }));
+  // Muting a circle is your own setting.
+  await ana.doc('users/ana').update({ mutedCircles: ['trip'] });
+  await assertFails(ben.doc('users/ana').update({ mutedCircles: ['family'] }));
+  await ana.doc('users/ana').update({ mutedCircles: [] });
   console.log('Event permission checks passed.');
 }
 
@@ -176,6 +180,12 @@ async function checkAlerts() {
     assert.equal(list.filter(n => n.recipientId === 'ben').length, 1);
     assert.equal(list.filter(n => n.recipientId === 'cleo').length, 2);
     await reset();
+    // Ben mutes Travel Crew: nobody asks him, but he's still reminded of what he's going to.
+    await db.doc('users/ben').update({ mutedCircles: ['trip'] });
+    assert.deepEqual(heard(await plan(DAY_MIN - 5, {})), ['cleo']);
+    assert.deepEqual(heard(await plan(DAY_MIN - 5, { ben: {} })), ['ben', 'cleo']);
+    assert.deepEqual(heard(await plan(50, { ben: {} })), ['ben', 'cleo']);
+    await db.doc('users/ben').update({ mutedCircles: [] });
     // Moving an event reminds people again, about the new time.
     await plan(50, { ben: {} });
     await triggers.eventReminders.run({});
@@ -231,6 +241,26 @@ async function checkAlerts() {
     list = await change('c7', 'events/party', { date: inDays(6), updatedBy: 'dev' });
     assert.deepEqual(heard(list), ['ana', 'ben']);
     await reset();
+
+    // Ben mutes Family: nothing new from there, unless he's going to it.
+    await db.doc('users/ben').update({ mutedCircles: ['family'] });
+    assert.deepEqual(heard(await add(triggers.announcePost, 'postId', 'posts/m1',
+      { circle: 'family', authorId: 'ana', body: 'Hi' })), ['dev']);
+    await reset();
+    assert.deepEqual(heard(await add(triggers.announcePost, 'postId', 'posts/m2',
+      { circle: 'family', authorId: 'ana', body: 'When?', poll: { options: ['May', 'June'], multiple: false } })), ['dev']);
+    await reset();
+    assert.deepEqual(heard(await add(triggers.announceEvent, 'eventId', 'events/muted', party)), ['dev']);
+    await reset();
+    assert.deepEqual(heard(await change('c8', 'events/party', { date: inDays(7), updatedBy: 'dev' })), ['ana']);
+    await reset();
+    await db.doc('events/party/rsvps/ben').set({ uid: 'ben', going: true });
+    assert.deepEqual(heard(await change('c9', 'events/party', { date: inDays(8), updatedBy: 'dev' })), ['ana', 'ben']);
+    await reset();
+    assert.deepEqual(heard(await add(triggers.announcePost, 'postId', 'posts/m3',
+      { circle: 'trip', authorId: 'cleo', body: 'Hi' })), ['ben']);   // his other circle still gets through
+    await reset();
+    await db.doc('users/ben').update({ mutedCircles: [] });
     await checkReminders();
     console.log('Circle alert checks passed.');
   } finally { await deleteApp(getApp()); }
