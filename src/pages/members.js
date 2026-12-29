@@ -519,47 +519,29 @@ var renderEditProfileForm = function(member) {
     });
   });
 
-  // Async: determine push support and wire the toggle button
+  // Async: show whether pushes reach this device and wire the toggle button
   (function() {
     var notifBtn = document.getElementById('notificationsToggleBtn');
     if (!notifBtn) return;
+    var pushState = '';
 
-    getPushSupport().then(function(support) {
-      if (support === 'unsupported') {
-        notifBtn.textContent = 'Not supported in this browser';
-        notifBtn.disabled = true;
-      } else if (support === 'denied') {
-        notifBtn.textContent = 'Permission denied (check browser settings)';
-        notifBtn.disabled = true;
-      } else if (support === 'granted') {
-        notifBtn.textContent = 'Disable notifications';
-        notifBtn.addEventListener('click', function() {
-          notifBtn.disabled = true;
-          disablePush().then(function() {
-            return getPushSupport();
-          }).then(function(newSupport) {
-            notifBtn.textContent = newSupport === 'granted'
-              ? 'Disable notifications'
-              : 'Enable notifications';
-            notifBtn.disabled = false;
-          });
-        });
-      } else {
-        // 'default' — never asked
-        notifBtn.textContent = 'Enable notifications';
-        notifBtn.addEventListener('click', function() {
-          notifBtn.disabled = true;
-          enablePush().then(function() {
-            return getPushSupport();
-          }).then(function(newSupport) {
-            notifBtn.textContent = newSupport === 'granted'
-              ? 'Disable notifications'
-              : 'Enable notifications';
-            notifBtn.disabled = false;
-          });
-        });
-      }
+    var showPushState = function() {
+      return getPushSupport().then(function(support) {
+        pushState = support;
+        notifBtn.textContent = support === 'unsupported' ? 'Not supported in this browser'
+          : support === 'denied' ? 'Permission denied (check browser settings)'
+          : support === 'on' ? 'Disable notifications'
+          : 'Enable notifications';
+        notifBtn.disabled = support === 'unsupported' || support === 'denied';
+      });
+    };
+
+    notifBtn.disabled = true;
+    notifBtn.addEventListener('click', function() {
+      notifBtn.disabled = true;
+      (pushState === 'on' ? disablePush() : enablePush()).then(showPushState);
     });
+    showPushState();
   })();
 };
 

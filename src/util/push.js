@@ -34,16 +34,30 @@ var registerFcmSw = async function() {
   }
 };
 
-// Returns the current push state for the user:
+// This device's push subscription, or null. The browser keeps granting
+// permission after Disable or a sign-out, so only this says pushes are on.
+var getSubscription = async function() {
+  if (!('serviceWorker' in navigator)) return null;
+  var reg = await navigator.serviceWorker.getRegistration();
+  return reg && reg.pushManager ? reg.pushManager.getSubscription() : null;
+};
+
+// Returns the current push state for this device:
 //   'unsupported' — browser cannot do push
 //   'denied'      — user previously denied permission
-//   'default'     — never asked; can still ask
-//   'granted'     — permission granted (token may or may not be registered)
+//   'on'          — registered for pushes
+//   'off'         — not registered; can be enabled
 export var getPushSupport = async function() {
   var messaging = await messagingPromise;
   if (!messaging) return 'unsupported';
   if (!('Notification' in window)) return 'unsupported';
-  return Notification.permission;
+  if (Notification.permission === 'denied') return 'denied';
+  try {
+    return Notification.permission === 'granted' && await getSubscription() ? 'on' : 'off';
+  } catch (err) {
+    logError('Could not read push state', err);
+    return 'off';
+  }
 };
 
 // Request permission, get FCM token, save to user doc.
@@ -142,9 +156,7 @@ export var disablePush = async function() {
 // profile the next time it's used.
 export var releasePushDevice = async function() {
   try {
-    if (!('serviceWorker' in navigator)) return;
-    var reg = await navigator.serviceWorker.getRegistration();
-    var subscription = reg && reg.pushManager && await reg.pushManager.getSubscription();
+    var subscription = await getSubscription();
     if (subscription) await subscription.unsubscribe();
   } catch (err) {
     logError('Could not stop pushes on this device', err);

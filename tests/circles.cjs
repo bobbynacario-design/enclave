@@ -116,6 +116,11 @@ async function browserCheck(env) {
             signInWithEmailAndPassword=null,createUserWithEmailAndPassword=null,
             sendEmailVerification=null,sendPasswordResetEmail=null,updateProfile=null,reload=null;
         `);
+        // A stand-in for FCM: a token exists while the device is subscribed.
+        if (name === 'firebase-messaging.js') return js(`
+          export async function getToken(){window.subscription={unsubscribe:async()=>{window.subscription=null}};return 'this-device'}
+          export async function deleteToken(){window.subscription=null}
+        `);
         return js(fs.readFileSync(path.join(sdk,name),'utf8').replaceAll(/firebasejs\/[^/]+\//g, 'firebasejs/9.23.0/'));
       }
       if (u.origin !== new URL(url).origin) return route.fulfill({body:''});
@@ -125,7 +130,7 @@ async function browserCheck(env) {
         export const db = getFirestore(initializeApp({projectId:'${projectId}',apiKey:'demo'}));
         connectFirestoreEmulator(db,'${host}',${firestorePort},{mockUserToken:${JSON.stringify({...credentials,sub:member.uid})}});
         export const auth={currentUser:${JSON.stringify({...member,displayName:member.name,emailVerified:true})}},
-          functions={}, storage={},googleProvider={},messagingPromise=Promise.resolve(null);
+          functions={}, storage={},googleProvider={},messagingPromise=Promise.resolve({});
       `);
       if (u.pathname === '/') return route.fulfill({contentType:'text/html',body:fs.readFileSync(path.join(root,'index.html'),'utf8').replace("if ('serviceWorker' in navigator)", 'if (false)')});
       const file = path.join(root,u.pathname);
@@ -297,14 +302,44 @@ async function browserCheck(env) {
     await click('#onboardingFinish');
     await find('#onboardingBackdrop').waitFor({state:'detached'});
     await find('.home-view').waitFor();
-    // Signing out drops this device's push subscription.
+    // The notifications button follows this device's registration, not the
+    // browser permission, which stays granted after Disable or a sign-out.
+    await page.context().grantPermissions(['notifications']);
     await page.evaluate(() => {
-      const subscription = {unsubscribe: async () => { window.pushesStopped = true; }};
-      navigator.serviceWorker.getRegistration = async () => ({pushManager:{getSubscription:async () => subscription}});
+      const reg = {pushManager:{getSubscription:async () => window.subscription || null}};
+      navigator.serviceWorker.register = navigator.serviceWorker.getRegistration = async () => reg;
+      Object.defineProperty(navigator.serviceWorker,'ready',{value:Promise.resolve(reg)});
     });
+    assert.equal(await page.evaluate(() => Notification.permission),'granted');
+    const tokens = async () => {
+      let data;
+      await env.withSecurityRulesDisabled(async c => { data = (await c.firestore().doc('users/maya').get()).data(); });
+      return data.fcmTokens || [];
+    };
+    const button = find('#notificationsToggleBtn');
     await click('.mobile-nav [data-page="you"]');
+    await click('[data-personal="profile"]');
+    await click('#profileEditBtn');
+    await button.getByText('Enable notifications').waitFor();
+    for (let round = 0; round < 2; round++) {
+      await button.click();
+      await button.getByText('Disable notifications').waitFor();
+      assert.deepEqual(await tokens(),['this-device']);
+      if (round) break;
+      await button.click();
+      await button.getByText('Enable notifications').waitFor();
+      assert.deepEqual(await tokens(),[]);
+    }
+    // Reopening the editor shows the same thing.
+    await click('#editCancelBtn');
+    await click('#profileEditBtn');
+    await button.getByText('Disable notifications').waitFor();
+    await capture('push-button');
+    await page.keyboard.press('Escape');
+    // Signing out drops this device's push subscription.
+    await page.evaluate(() => window.enclaveGoPage('you'));
     await click('[data-personal="logout"]');
-    await page.waitForFunction(() => window.signedOut && window.pushesStopped);
+    await page.waitForFunction(() => window.signedOut && window.subscription === null);
     assert.deepEqual(errors,[]);
     console.log('Desktop, mobile, drafts, navigation, audience, onboarding and live revocation passed.');
   } catch(error) {

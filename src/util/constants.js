@@ -1,4 +1,4 @@
-export const ASSET_VERSION = 'v176';
+export const ASSET_VERSION = 'v177';
 
 // The three original circles, owned by the owner-admin. Admins can assign
 // these directly; every other circle is created and managed by its members
