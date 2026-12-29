@@ -14,7 +14,7 @@ const {getMessaging} = require("firebase-admin/messaging");
 const {getStorage} = require("firebase-admin/storage");
 const {buildDigest, seesCircle} = require("./digest");
 const {buildProjectInviteEmail} = require("./emails");
-const {announcePost, announceEvent, announceEventChange} =
+const {announcePost, announceEvent, announceEventChange, remindGoing} =
   require("./alerts");
 
 initializeApp();
@@ -237,6 +237,20 @@ exports.taskReminders = onSchedule(
 
       if (count > 0) await batch.commit();
       logger.info("Task reminders queued", {reminders: count});
+    },
+);
+
+// Every 15 minutes: remind people about events they're going to, a day
+// before and again within the last hour (see alerts.js).
+exports.eventReminders = onSchedule(
+    {
+      schedule: "*/15 * * * *",
+      timeZone: "Asia/Manila",
+      region: "asia-southeast1",
+    },
+    async () => {
+      const reminded = await remindGoing(db);
+      logger.info("Event reminders checked", {reminded: reminded});
     },
 );
 

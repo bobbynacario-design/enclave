@@ -77,6 +77,21 @@ Release in this order, because voting relies on the new rules:
 2. Deploy the `announcePost` function, which now says when a post is a poll.
 3. Push the static app.
 
+## "Can't go" and event reminders (v179)
+
+People can answer an event with RSVP or "Can't go", and tapping the same answer
+again takes it back. Everyone who can see the event sees both lists. `rsvpCount`
+still counts only people going. A "can't go" is an RSVP with `going: false`;
+older RSVPs have no `going` field and mean going.
+
+`eventReminders` runs every 15 minutes. It reminds the people going, and whoever
+added the event, a day before it starts and again within the last hour. People
+who can't go or haven't answered aren't reminded. A new time alerts people who
+couldn't make the old one.
+
+Deploy the `eventReminders` and `announceEventChange` functions, then push the
+static app. The Firestore rules don't change.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.

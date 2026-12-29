@@ -37,7 +37,7 @@ async function run() {
         'posts/one': { circle:'trip', authorId:'maya', authorName:'Maya Lee', timestamp:now, body:'Which weekend works for everyone?', comments:[], reacts:[] },
         'posts/two': { circle:'music', authorId:'lee', authorName:'Alex Lee', timestamp:now, body:'The new track is ready for a listen.' },
         'posts/hidden': { circle:'family', body:'Outside your circles', timestamp:now },
-        'events/one': { circle:'trip', title:'Weekend in Kyoto', location:'Kyoto', date:new Date(Date.now()+86400000), rsvpCount:0 },
+        'events/one': { circle:'trip', title:'Weekend in Kyoto', location:'Kyoto', date:new Date(Date.now()+86400000), rsvpCount:0, createdBy:'lee' },
         'events/past': { circle:'trip', title:'Planning call', location:'Online', date:new Date(Date.now()-86400000), rsvpCount:0, createdBy:'lee' },
         'briefings/one': { date:'Tuesday', circle:'trip', sections:{global:[{headline:'Travel news'}]}, publishedAt:now, markets:{} },
         'briefings/one/reactions/maya': {stories:{}},
@@ -164,6 +164,7 @@ async function browserCheck(env) {
     await find('[data-rsvp="one"].rsvped').waitFor();
     await click('.sidebar-nav [data-page="home"]');
     await find('#homeEvents').getByText('Going').waitFor();
+    await rsvpCheck({env, page, find, click, checkWidth, capture});
     await click('.home-circles [data-room="trip"]');
     await find('[data-post-id="one"]').waitFor();
     assert.equal(await find('#composeCircle').inputValue(),'trip');
@@ -349,6 +350,66 @@ async function browserCheck(env) {
   } finally { await browser.close(); }
 }
 
+// Starts and ends on Home, with Maya going to the Kyoto weekend.
+async function rsvpCheck({env, page, find, click, checkWidth, capture}) {
+  const stored = async () => {
+    let data;
+    await env.withSecurityRulesDisabled(async c => {
+      const db = c.firestore();
+      const [event, mine, told] = await Promise.all([db.doc('events/one').get(), db.doc('events/one/rsvps/maya').get(),
+        db.collection('notifications').where('recipientId','==','lee').get()]);
+      data = {count:event.data().rsvpCount, mine:mine.data(), told:told.docs.map(d => d.data().message)};
+    });
+    return data;
+  };
+  const card = find('[data-event-card="one"]');
+  const answer = async (button, pressed) => {
+    await click('[' + button + '="one"]');
+    await find('[' + button + '="one"][aria-pressed="' + pressed + '"]:enabled').waitFor();
+    return stored();
+  };
+  // Alex answered no, and Sam said yes before "can't go" existed.
+  await env.withSecurityRulesDisabled(async c => {
+    const db = c.firestore();
+    await db.doc('events/one/rsvps/alex').set({uid:'alex', name:'Alex Lee', going:false});
+    await db.doc('events/one/rsvps/sam').set({uid:'sam', name:'Sam Cruz'});
+    await db.doc('events/one').update({rsvpCount:2});
+  });
+  await click('#homeEvents .home-row');
+  await card.getByText('You and 1 other are going').waitFor();
+  await card.getByText("Can't go: Alex Lee").waitFor();
+
+  let now = await answer('data-decline', true);              // going, then can't
+  assert.equal(await find('[data-rsvp="one"]').getAttribute('aria-pressed'),'false');
+  assert.equal(now.count,1);
+  assert.equal(now.mine.going,false);
+  await card.getByText("Can't go: You, Alex Lee").waitFor();
+  await card.getByText('Sam Cruz is going').waitFor();
+  await capture('rsvp');
+  await click('.sidebar-nav [data-page="home"]');
+  await find('#homeEvents').getByText("Can't go").waitFor();
+  await page.setViewportSize({width:375,height:812});
+  await click('#homeEvents .home-row');
+  await find('[data-decline="one"].declined').waitFor();
+  await card.getByText("Can't go: You, Alex Lee").waitFor();
+  await checkWidth();
+  await capture('rsvp-mobile');
+  now = await answer('data-decline', false);                 // takes it back
+  assert.equal(now.count,1);
+  assert.equal(now.mine,undefined);
+  now = await answer('data-decline', true);
+  now = await answer('data-rsvp', true);                     // can, after all
+  assert.equal(now.count,2);
+  assert.equal(now.mine.going,true);
+  assert.equal(await find('[data-decline="one"]').getAttribute('aria-pressed'),'false');
+  await page.waitForFunction(() => !document.querySelector('.event-attendees-declined').textContent.includes('You'));
+  assert.deepEqual([...new Set((await stored()).told)].sort(),
+    ["Maya Lee RSVPed to your event", "Maya Lee can't make it to your event"]);
+  await page.setViewportSize({width:1380,height:920});
+  await click('.sidebar-nav [data-page="home"]');
+  await find('#homeEvents').getByText('Going').waitFor();
+}
+
 // Starts in the trip circle, and leaves the page on it with its poll gone.
 async function pollCheck({env, page, find, click, checkWidth, capture}) {
   const option = n => find('#pollOptions input').nth(n);
@@ -394,7 +455,7 @@ async function pollCheck({env, page, find, click, checkWidth, capture}) {
   await capture('poll-compose');
   await click('#composeSubmit');
   await poll.waitFor();
-  assert.ok(await find('#composePoll').isHidden());
+  await find('#composePoll').waitFor({state:'hidden'});   // once the server confirms
   let saved = await post();
   assert.deepEqual(saved.poll,{options:['First "weekend"','Second <b>weekend</b>','Not this month'],multiple:true});
   assert.match(await choice(1).innerText(),/Second <b>weekend<\/b>/);

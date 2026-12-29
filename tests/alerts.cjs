@@ -76,6 +76,9 @@ async function checkRules(as) {
   await assertFails(ana.doc('events/dinner').update(edit('ana', { createdBy: 'ben' })));
   await assertFails(ben.doc('events/kyoto').update(edit('ben', { circle: 'family' })));
   await ben.doc('events/dinner').update({ rsvpCount: 1 });
+  await ben.doc('events/dinner/rsvps/ben').set({ uid: 'ben', going: false });
+  await assertFails(ben.doc('events/dinner/rsvps/ana').set({ uid: 'ana', going: false }));
+  await assertFails(cleo.doc('events/dinner/rsvps/cleo').set({ uid: 'cleo', going: false }));
   console.log('Event permission checks passed.');
 }
 
@@ -105,6 +108,55 @@ async function checkAlerts() {
     return alerts();
   };
   const party = { title: 'Family dinner', circle: 'family', date: inDays(3), location: 'Home', createdBy: 'ana', rsvpCount: 0 };
+
+  const checkReminders = async () => {
+    const MINUTE = 60000;
+    const inMinutes = n => new Date(Date.now() + n * MINUTE);
+    const remind = async () => {
+      await triggers.eventReminders.run({});
+      await triggers.eventReminders.run({}); // the next run must not repeat them
+      const list = await alerts();
+      await reset();
+      return list;
+    };
+    const plan = async (minutes, answers, more) => {
+      await db.recursiveDelete(db.collection('events'));
+      await db.doc('events/trip').set({ title: 'Beach day', circle: 'trip', date: inMinutes(minutes), location: 'Subic',
+        createdBy: 'cleo', createdAt: inDays(-9), rsvpCount: 0, ...more });
+      await Promise.all(Object.entries(answers).map(([uid, a]) =>
+        db.doc('events/trip/rsvps/' + uid).set({ uid, timestamp: inDays(-5), ...a })));
+      return remind();
+    };
+    const DAY_MIN = 24 * 60;
+
+    // A day ahead: people going (Ben's RSVP predates "can't go") and Cleo, who added it.
+    let list = await plan(DAY_MIN - 5, { ben: {} });
+    assert.deepEqual(heard(list), ['ben', 'cleo']);
+    assert.match(list[0].message, /^Reminder: "Beach day" is .+ \(Manila\) at Subic\.$/);
+    assert.equal(list[0].type, 'event-reminder');
+    assert.deepEqual(list[0].link, { page: 'events', params: { circle: 'trip', eventId: 'trip' } });
+    // The last hour.
+    list = await plan(50, { ben: { going: true } });
+    assert.deepEqual(heard(list), ['ben', 'cleo']);
+    assert.match(list[0].message, /^Starting soon: "Beach day", .+ \(Manila\) at Subic\.$/);
+
+    // Quiet at any other time, or once it has started.
+    for (const minutes of [DAY_MIN + 5, DAY_MIN - 61, 12 * 60, 61, -1]) {
+      assert.deepEqual(await plan(minutes, { ben: {} }), [], minutes + ' minutes ahead');
+    }
+    // Not people who can't go, haven't answered, or can no longer see the circle.
+    assert.deepEqual(await plan(50, { ben: { going: false }, cleo: { going: false }, ana: {} }), []);
+    // Not someone who only just answered, or added it.
+    assert.deepEqual(heard(await plan(50, { ben: { timestamp: new Date() } })), ['cleo']);
+    assert.deepEqual(heard(await plan(50, { ben: {} }, { createdAt: new Date() })), ['ben']);
+    // Moving an event reminds people again, about the new time.
+    await plan(50, { ben: {} });
+    await triggers.eventReminders.run({});
+    await db.doc('events/trip').update({ date: inMinutes(55) });
+    await triggers.eventReminders.run({});
+    assert.equal((await alerts()).filter(n => n.recipientId === 'ben').length, 2);
+    console.log('Event reminder checks passed.');
+  };
 
   try {
     let list = await add(triggers.announceEvent, 'eventId', 'events/party', party);
@@ -142,6 +194,17 @@ async function checkAlerts() {
     assert.deepEqual(heard(list), ['ana', 'ben']); // whoever added it hears too
     await reset();
     assert.deepEqual(await change('c5', 'events/party', { date: inDays(-2), updatedBy: 'ana' }), []);
+
+    // Ben can't go: a new place is no news to him, a new time might be.
+    await db.doc('events/party/rsvps/ben').set({ uid: 'ben', going: false });
+    await db.doc('events/party').update({ date: inDays(3) });
+    list = await change('c6', 'events/party', { location: 'Makati', updatedBy: 'dev' });
+    assert.deepEqual(heard(list), ['ana']);
+    await reset();
+    list = await change('c7', 'events/party', { date: inDays(6), updatedBy: 'dev' });
+    assert.deepEqual(heard(list), ['ana', 'ben']);
+    await reset();
+    await checkReminders();
     console.log('Circle alert checks passed.');
   } finally { await deleteApp(getApp()); }
 }

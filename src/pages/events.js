@@ -525,13 +525,33 @@ const loadEvents = function(eventId) {
   });
 };
 
+// 'going', 'no', or '' before someone answers. Only a "can't go" says so:
+// answers from before v179 have no `going` field and mean going.
+const answerOf = function(rsvp) {
+  if (!rsvp) return '';
+  return rsvp.going === false ? 'no' : 'going';
+};
+
+// Shows your own answer on an event's two buttons.
+const showAnswer = function(eventId, count, answer) {
+  var goingBtn = document.querySelector('[data-rsvp="' + eventId + '"]');
+  var declineBtn = document.querySelector('[data-decline="' + eventId + '"]');
+  if (!goingBtn || !declineBtn) return;
+  goingBtn.classList.toggle('rsvped', answer === 'going');
+  goingBtn.innerHTML = rsvpButtonLabel(count, answer === 'going');
+  goingBtn.setAttribute('aria-pressed', String(answer === 'going'));
+  declineBtn.classList.toggle('declined', answer === 'no');
+  declineBtn.setAttribute('aria-pressed', String(answer === 'no'));
+};
+
 const bindEventRsvpButtons = function(container) {
   if (!container) return;
 
-  container.querySelectorAll('[data-rsvp]').forEach(function(btn) {
+  container.querySelectorAll('[data-rsvp], [data-decline]').forEach(function(btn) {
     btn.addEventListener('click', function(e) {
       e.stopPropagation();
-      handleRsvp(btn.dataset.rsvp, btn);
+      if (btn.dataset.rsvp) handleRsvp(btn.dataset.rsvp, 'going');
+      else handleRsvp(btn.dataset.decline, 'no');
     });
   });
 
@@ -540,13 +560,7 @@ const bindEventRsvpButtons = function(container) {
   eventsState.upcoming.forEach(function(ev) {
     var rsvpRef = doc(db, 'events', ev.id, 'rsvps', state.user.uid);
     getDoc(rsvpRef).then(function(snap) {
-      if (!snap.exists()) return;
-
-      var btn = container.querySelector('[data-rsvp="' + ev.id + '"]');
-      if (!btn) return;
-
-      btn.classList.add('rsvped');
-      btn.innerHTML = rsvpButtonLabel(ev.rsvpCount, true);
+      if (snap.exists()) showAnswer(ev.id, ev.rsvpCount, answerOf(snap.data()));
     }).catch(function() { /* ignore */ });
   });
 };
@@ -578,24 +592,40 @@ const getAttendeeSummary = function(attendees) {
     ' and ' + (attendees.length - 2) + ' ' + (attendees.length === 3 ? 'other' : 'others') + ' are going';
 };
 
-const renderLoadedEventAttendees = function(slot, attendees) {
+const renderLoadedEventAttendees = function(slot, answers) {
   slot.innerHTML = '';
 
-  if (!attendees.length) {
-    var empty = document.createElement('span');
-    empty.className = 'event-attendees-empty';
-    empty.textContent = 'Be the first to join';
-    slot.appendChild(empty);
-    return;
-  }
-
-  attendees.sort(function(a, b) {
+  answers.sort(function(a, b) {
     var aSelf = state.user && a.uid === state.user.uid ? 0 : 1;
     var bSelf = state.user && b.uid === state.user.uid ? 0 : 1;
     if (aSelf !== bSelf) return aSelf - bSelf;
     return getAttendeeDisplayName(a).localeCompare(getAttendeeDisplayName(b));
   });
+  var attendees = answers.filter(function(a) { return answerOf(a) === 'going'; });
+  var declined = answers.filter(function(a) { return answerOf(a) === 'no'; });
 
+  if (attendees.length) {
+    renderGoing(slot, attendees);
+  } else {
+    var empty = document.createElement('span');
+    empty.className = 'event-attendees-empty';
+    empty.textContent = 'Be the first to join';
+    slot.appendChild(empty);
+  }
+
+  if (declined.length) {
+    var names = declined.slice(0, 4).map(function(a) {
+      return state.user && a.uid === state.user.uid ? 'You' : getAttendeeDisplayName(a);
+    });
+    var cantGo = document.createElement('span');
+    cantGo.className = 'event-attendees-declined';
+    cantGo.textContent = "Can't go: " + names.join(', ') +
+      (declined.length > 4 ? ' and ' + (declined.length - 4) + ' more' : '');
+    slot.appendChild(cantGo);
+  }
+};
+
+const renderGoing = function(slot, attendees) {
   var avatars = document.createElement('div');
   avatars.className = 'event-attendee-avatars';
   avatars.setAttribute('aria-hidden', 'true');
@@ -812,7 +842,8 @@ const renderEventCard = function(ev, opts) {
         manageBtns +
       '</div>'
     : '<div class="event-actions">' +
-        '<button class="btn btn-primary" data-rsvp="' + escapeAttr(ev.id) + '">' + rsvpButtonLabel(rsvpCount, false) + '</button>' +
+        '<button class="btn btn-primary" data-rsvp="' + escapeAttr(ev.id) + '" aria-pressed="false">' + rsvpButtonLabel(rsvpCount, false) + '</button>' +
+        '<button class="btn btn-ghost" data-decline="' + escapeAttr(ev.id) + '" aria-pressed="false">Can\'t go</button>' +
         icsBtn +
         manageBtns +
       '</div>';
@@ -862,14 +893,16 @@ const renderEventCard = function(ev, opts) {
     '</div>';
 };
 
-// ─── Events: RSVP toggle ─────────────────────────────────────────────────────
-const handleRsvp = function(eventId, btn) {
+// ─── Events: RSVP ────────────────────────────────────────────────────────────
+// `wanted` is 'going' or 'no'. Giving the same answer again takes it back.
+const handleRsvp = function(eventId, wanted) {
   if (!state.user || !eventId) return;
 
   var eventRef = doc(db, 'events', eventId);
   var rsvpRef = doc(db, 'events', eventId, 'rsvps', state.user.uid);
+  var buttons = document.querySelectorAll('[data-rsvp="' + eventId + '"], [data-decline="' + eventId + '"]');
 
-  btn.disabled = true;
+  buttons.forEach(function(btn) { btn.disabled = true; });
 
   runTransaction(db, function(transaction) {
     return transaction.get(eventRef).then(function(eventSnap) {
@@ -877,54 +910,53 @@ const handleRsvp = function(eventId, btn) {
 
       return transaction.get(rsvpRef).then(function(rsvpSnap) {
         var eventData = eventSnap.data() || {};
-        var currentCount = typeof eventData.rsvpCount === 'number' ? eventData.rsvpCount : 0;
+        var count = typeof eventData.rsvpCount === 'number' ? eventData.rsvpCount : 0;
+        var previous = answerOf(rsvpSnap.data());
+        var answer = previous === wanted ? '' : wanted;
 
-        var nextCount;
-        if (rsvpSnap.exists()) {
-          nextCount = currentCount > 0 ? currentCount - 1 : 0;
+        // rsvpCount is how many people are going.
+        if (answer === 'going') count += 1;
+        else if (previous === 'going') count = Math.max(0, count - 1);
+
+        if (answer) {
+          transaction.set(rsvpRef, {
+            uid:       state.user.uid,
+            name:      state.user.displayName || state.user.email,
+            email:     state.user.email,
+            going:     answer === 'going',
+            timestamp: serverTimestamp()
+          });
+        } else {
           transaction.delete(rsvpRef);
-          transaction.update(eventRef, { rsvpCount: nextCount });
-          return {
-            count:    nextCount,
-            isRsvped: false
-          };
         }
-
-        nextCount = currentCount + 1;
-        transaction.set(rsvpRef, {
-          uid:       state.user.uid,
-          name:      state.user.displayName || state.user.email,
-          email:     state.user.email,
-          timestamp: serverTimestamp()
-        });
-        transaction.update(eventRef, { rsvpCount: nextCount });
-        return {
-          count:    nextCount,
-          isRsvped: true
-        };
+        if (answer === 'going' || previous === 'going') {
+          transaction.update(eventRef, { rsvpCount: count });
+        }
+        return { count: count, answer: answer };
       });
     });
   }).then(function(result) {
     setLocalEventRsvpCount(eventId, result.count);
-    btn.classList.toggle('rsvped', result.isRsvped);
-    btn.innerHTML = rsvpButtonLabel(result.count, result.isRsvped);
-    btn.disabled = false;
+    showAnswer(eventId, result.count, result.answer);
     var attendeeSlot = document.querySelector('[data-event-attendees="' + eventId + '"]');
     if (attendeeSlot) attendeeSlot.dataset.attendeeCount = String(result.count);
     loadEventAttendees(eventId, document);
 
-    // Notify event creator on RSVP (not un-RSVP)
-    if (result.isRsvped) {
+    // Tell whoever added the event about an answer, but not one taken back
+    if (result.answer) {
       var evt = findEvent(eventId);
       if (evt && evt.createdBy && evt.createdBy !== state.user.uid) {
         var actor = state.user.displayName || state.user.email || 'Member';
-        writeNotification(evt.createdBy, 'event-rsvp', actor + ' RSVPed to your event', { page: 'events', params: {circle: evt.circle, eventId: eventId} });
+        writeNotification(evt.createdBy, 'event-rsvp',
+          actor + (result.answer === 'going' ? ' RSVPed to your event' : " can't make it to your event"),
+          { page: 'events', params: {circle: evt.circle, eventId: eventId} });
       }
     }
   }).catch(function(err) {
     logError('Failed to update RSVP', err);
     showToast('Failed to update RSVP. Check console for details.', 'error');
-    btn.disabled = false;
+  }).finally(function() {
+    buttons.forEach(function(btn) { btn.disabled = false; });
   });
 };
 

@@ -82,7 +82,8 @@ export function initHome() {
       list.querySelectorAll('[data-event]').forEach(button => {
         const ref = doc(db, 'events', button.dataset.event, 'rsvps', state.user.uid);
         getDoc(ref).then(rsvp => {
-          button.querySelector('.home-rsvp').textContent = rsvp.exists() ? 'Going' : 'RSVP';
+          button.querySelector('.home-rsvp').textContent = !rsvp.exists() ? 'RSVP' :
+            rsvp.data().going === false ? "Can't go" : 'Going';
         }).catch(error => logError('RSVP unavailable', error));
       });
     }, error => {

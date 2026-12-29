@@ -1,6 +1,7 @@
 "use strict";
 
-// Tells a circle when something is added to it. Each alert is a doc in
+// Tells a circle when something is added to it, and reminds people about
+// events they're going to. Each alert is a doc in
 // `notifications`, which sendNotificationPush (index.js) turns into a push
 // for members who switched those on.
 
@@ -9,6 +10,7 @@ const {seesCircle} = require("./digest");
 
 const BATCH_SIZE = 400;
 const ALREADY_EXISTS = 6;
+const HOUR = 60 * 60 * 1000;
 
 // The original circles can predate their circle record.
 const LEGACY_NAMES = {
@@ -133,7 +135,8 @@ const announceEvent = async (db, eventId, event) => {
 
 /**
  * Alerts the people going, and whoever added the event, when its time or
- * place changes. RSVPs and wording edits stay quiet.
+ * place changes. A new time also goes to people who couldn't make the old
+ * one. RSVPs and wording edits stay quiet.
  *
  * @param {Object} db Firestore instance.
  * @param {string} eventId Event doc id.
@@ -154,7 +157,9 @@ const announceEventChange = async (db, eventId, before, after, changeId) => {
     db.collection("events").doc(eventId).collection("rsvps").get(),
     loadAudience(db, after.circle, after.updatedBy),
   ]);
-  const involved = new Set(rsvps.docs.map((d) => d.id));
+  const involved = new Set(rsvps.docs
+      .filter((d) => moved || d.data().going !== false)
+      .map((d) => d.id));
   involved.add(after.createdBy);
 
   return send(db, "change_" + String(changeId).replace(/\W/g, "-"),
@@ -170,4 +175,71 @@ const announceEventChange = async (db, eventId, before, after, changeId) => {
       });
 };
 
-module.exports = {announcePost, announceEvent, announceEventChange};
+// A day before, and again within the last hour.
+const REMINDERS = [
+  {key: "day", before: 24 * HOUR, text: (title, when, place) =>
+    "Reminder: \"" + title + "\" is " + when + " at " + place + "."},
+  {key: "soon", before: HOUR, text: (title, when, place) =>
+    "Starting soon: \"" + title + "\", " + when + " at " + place + "."},
+];
+
+/**
+ * Reminds the people going, and whoever added the event, that it's coming
+ * up. Runs every few minutes. Anyone who answered, or added the event,
+ * after a reminder was due already knows, so they don't get that one.
+ *
+ * @param {Object} db Firestore instance.
+ * @return {Promise<number>} How many reminders are due right now.
+ */
+const remindGoing = async (db) => {
+  const now = Date.now();
+  const events = await db.collection("events")
+      .where("date", ">", new Date(now))
+      .where("date", "<=", new Date(now + 24 * HOUR))
+      .get();
+
+  let reminded = 0;
+  for (const doc of events.docs) {
+    const event = doc.data();
+    const starts = toMillis(event.date);
+    for (const reminder of REMINDERS) {
+      // An hour's grace lets a missed run catch up. Past that, the event
+      // was added or moved at short notice and the reminder is stale.
+      const due = starts - reminder.before;
+      if (!event.circle || due > now || due <= now - HOUR) continue;
+
+      const rsvps = await doc.ref.collection("rsvps").get();
+      const answered = new Set(rsvps.docs.map((d) => d.id));
+      const going = new Set(rsvps.docs
+          .filter((d) => d.data().going !== false &&
+            !(toMillis(d.data().timestamp) > due))
+          .map((d) => d.id));
+      if (!answered.has(event.createdBy) &&
+          !(toMillis(event.createdAt) > due)) {
+        going.add(event.createdBy);
+      }
+
+      const audience = await loadAudience(db, event.circle, "");
+      // The start time is in the key, so a moved event reminds again.
+      reminded += await send(db,
+          "remind-" + reminder.key + "_" + doc.id + "_" + starts,
+          audience.uids.filter((uid) => going.has(uid)), {
+            type: "event-reminder",
+            message: reminder.text(String(event.title || "an event"),
+                manilaTime(starts), String(event.location || "TBD")),
+            link: {page: "events",
+              params: {circle: event.circle, eventId: doc.id}},
+            actorId: "system",
+            actorName: "Event reminder",
+          });
+    }
+  }
+  return reminded;
+};
+
+module.exports = {
+  announcePost,
+  announceEvent,
+  announceEventChange,
+  remindGoing,
+};
