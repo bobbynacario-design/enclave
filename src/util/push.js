@@ -135,3 +135,18 @@ export var disablePush = async function() {
     return false;
   }
 };
+
+// Stops pushes to this device when someone signs out, so it can't keep
+// showing their circles' news. Dropping the browser's own subscription works
+// offline too; sendNotificationPush removes the dead token from their
+// profile the next time it's used.
+export var releasePushDevice = async function() {
+  try {
+    if (!('serviceWorker' in navigator)) return;
+    var reg = await navigator.serviceWorker.getRegistration();
+    var subscription = reg && reg.pushManager && await reg.pushManager.getSubscription();
+    if (subscription) await subscription.unsubscribe();
+  } catch (err) {
+    logError('Could not stop pushes on this device', err);
+  }
+};

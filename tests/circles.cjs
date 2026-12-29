@@ -111,7 +111,8 @@ async function browserCheck(env) {
           export function onAuthStateChanged(auth, cb){cb(auth.currentUser)}
           export async function getRedirectResult(){}
           export class GoogleAuthProvider {}
-          export const signInWithPopup=null,signInWithRedirect=null,signOut=null,
+          export async function signOut(){window.signedOut=true}
+          export const signInWithPopup=null,signInWithRedirect=null,
             signInWithEmailAndPassword=null,createUserWithEmailAndPassword=null,
             sendEmailVerification=null,sendPasswordResetEmail=null,updateProfile=null,reload=null;
         `);
@@ -296,6 +297,14 @@ async function browserCheck(env) {
     await click('#onboardingFinish');
     await find('#onboardingBackdrop').waitFor({state:'detached'});
     await find('.home-view').waitFor();
+    // Signing out drops this device's push subscription.
+    await page.evaluate(() => {
+      const subscription = {unsubscribe: async () => { window.pushesStopped = true; }};
+      navigator.serviceWorker.getRegistration = async () => ({pushManager:{getSubscription:async () => subscription}});
+    });
+    await click('.mobile-nav [data-page="you"]');
+    await click('[data-personal="logout"]');
+    await page.waitForFunction(() => window.signedOut && window.pushesStopped);
     assert.deepEqual(errors,[]);
     console.log('Desktop, mobile, drafts, navigation, audience, onboarding and live revocation passed.');
   } catch(error) {

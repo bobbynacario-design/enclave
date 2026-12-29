@@ -40,6 +40,8 @@ import { normalizeCircles, getInitials } from '../util/circles.js';
 
 import { logError } from '../util/log.js';
 
+import { releasePushDevice } from '../util/push.js';
+
 import { showToast } from '../ui/toast.js';
 
 import { renderShell, applyURLState } from '../util/shell-bridge.js';
@@ -103,6 +105,10 @@ var runSignOut = function(accessDenied) {
   resetMessagesState();
   resetResourcesState();
   resetShellRealtime();
+
+  // A failed access check can just be a bad connection, so that alone leaves
+  // pushes on. Not waited for: signing out must never hang on it.
+  if (accessDenied !== 'rules-error') releasePushDevice();
 
   return signOut(auth).catch(function(err) {
     logError('Sign-out error', err);
