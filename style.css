@@ -7087,7 +7087,7 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
   --secondary: color-mix(in srgb, var(--text) 72%, var(--surface));
   overflow-wrap: anywhere;
 }
-:is(.home-view,.room-header,.personal-links) button {
+:is(.home-view,.room-header,.personal-links) button:where(:not(.btn)) {
   font: inherit;
   cursor: pointer;
   border: none;
@@ -7248,3 +7248,23 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
 .home-invites .home-rsvp { flex-shrink: 0; }
 .home-invites strong { min-width: 0; }
 .home-invites[hidden] { display: none; }
+.home-alerts {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--border-2);
+  border-left: 3px solid var(--accent);
+  border-radius: 16px;
+}
+.home-alerts[hidden] { display: none; }
+.home-alerts div { flex: 1; min-width: 0; }
+.home-alerts h2 { font: 600 16px var(--sans); }
+.home-alerts p { margin-top: 4px; font-size: 14px; color: var(--text-muted); }
+@media (max-width: 720px) {
+  .home-alerts { flex-wrap: wrap; }
+  .home-alerts div { flex-basis: 100%; }
+  .home-alerts .btn { flex: 1; min-height: 44px; }
+}

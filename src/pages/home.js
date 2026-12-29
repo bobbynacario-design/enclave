@@ -8,6 +8,8 @@ import { pollStatus } from '../ui/poll.js';
 import { loadPage } from '../util/shell-bridge.js';
 import { handleSignOut } from '../auth/auth.js';
 import { logError } from '../util/log.js';
+import { enablePush, setAlertsDeclined, shouldOfferAlerts } from '../util/push.js';
+import { showToast } from '../ui/toast.js';
 
 const audience = id => id === 'all' ? 'All members' : circleLabel(id);
 
@@ -44,6 +46,34 @@ function postRow(post, id) {
     (pollStatus(post) ? '<span class="home-rsvp">' + pollStatus(post) + '</span>' : '') + '</button>';
 }
 
+// Offers alerts when this device could get them but doesn't.
+function initAlertsCard(view) {
+  const card = view.querySelector('.home-alerts');
+  const turnOn = card.querySelector('[data-alerts="on"]');
+  const refresh = async () => {
+    card.hidden = !await shouldOfferAlerts();
+  };
+  const close = () => view.querySelector('.home-inbox button').focus({ preventScroll: true });
+
+  turnOn.addEventListener('click', async () => {
+    turnOn.disabled = true;
+    turnOn.textContent = 'Turning on…';
+    // It says what went wrong itself. The card stays if they can try again.
+    await enablePush();
+    await refresh();
+    turnOn.disabled = false;
+    turnOn.textContent = 'Turn on';
+    if (card.hidden) close();
+  });
+  card.querySelector('[data-alerts="no"]').addEventListener('click', () => {
+    setAlertsDeclined(true);
+    card.hidden = true;
+    close();
+    showToast('You can turn alerts on later in Edit Profile.', 'success');
+  });
+  refresh();
+}
+
 export function initHome() {
   const view = document.querySelector('.home-view');
   const now = new Date();
@@ -54,6 +84,7 @@ export function initHome() {
     weekday:'long', day:'numeric', month:'long'
   });
   syncHomeInbox();
+  initAlertsCard(view);
   const ids = listVisibleCircles(state);
   view.querySelector('.home-circles').innerHTML = ids.map(id =>
     '<button data-go="feed" data-room="' + escapeAttr(id) + '"><span class="home-initial">' +

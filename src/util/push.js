@@ -60,6 +60,29 @@ export var getPushSupport = async function() {
   }
 };
 
+// Remembers, for this person on this device, that they don't want alerts, so
+// Home stops offering them. Turning alerts on forgets it, so Home can offer
+// them again if signing out later stops them.
+var declinedKey = function() {
+  return 'enclave_alerts_declined_' + (state.user ? state.user.uid : '');
+};
+
+export var setAlertsDeclined = function(declined) {
+  try {
+    if (declined) localStorage.setItem(declinedKey(), '1');
+    else localStorage.removeItem(declinedKey());
+  } catch (err) {}
+};
+
+// Whether Home should offer alerts: this device could get them, doesn't, and
+// nobody has said no.
+export var shouldOfferAlerts = async function() {
+  try {
+    if (localStorage.getItem(declinedKey())) return false;
+  } catch (err) {}
+  return await getPushSupport() === 'off';
+};
+
 // Request permission, get FCM token, save to user doc.
 // Returns true on success, false on failure or denial.
 export var enablePush = async function() {
@@ -103,6 +126,7 @@ export var enablePush = async function() {
       fcmTokens: arrayUnion(token)
     });
 
+    setAlertsDeclined(false);
     showToast('Notifications enabled.', 'success');
     return true;
   } catch (err) {
@@ -141,6 +165,7 @@ export var disablePush = async function() {
       });
     }
 
+    setAlertsDeclined(true);
     showToast('Notifications disabled.', 'success');
     return true;
   } catch (err) {

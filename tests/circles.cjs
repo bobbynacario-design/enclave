@@ -339,6 +339,38 @@ async function browserCheck(env) {
       await env.withSecurityRulesDisabled(async c => { data = (await c.firestore().doc('users/maya').get()).data(); });
       return data.fcmTokens || [];
     };
+    // Home's alerts card. Reads the push state after the card has, so a hidden card is its answer.
+    const card = find('.home-alerts');
+    const openHome = async (support, shown) => {
+      await page.evaluate(() => window.enclaveGoPage('you'));
+      await find('[data-personal="profile"]').waitFor();
+      await page.evaluate(() => window.enclaveGoPage('home'));
+      await find('#homePosts > *').first().waitFor();
+      assert.equal(await page.evaluate(() => import('/src/util/push.js').then(m => m.getPushSupport())),support);
+      assert.equal(await card.isVisible(),shown);
+    };
+    await page.evaluate(() => Object.defineProperty(Notification,'permission',{value:'denied',configurable:true}));
+    await openHome('denied',false);
+    await page.evaluate(() => { delete Notification.permission; });
+    await page.evaluate(() => Object.defineProperty(Notification,'permission',{value:'granted',configurable:true}));
+    await openHome('off',true);
+    // Home resets its plain buttons; these two keep the shared button style.
+    const look = name => card.getByText(name).evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor !== 'rgba(0, 0, 0, 0)', style.borderStyle];
+    });
+    assert.deepEqual(await look('Turn on'),[true,'none']);
+    assert.deepEqual(await look('No thanks'),[false,'solid']);
+    await page.locator('.toast').first().waitFor({state:'detached'});
+    await checkWidth();
+    await capture('alerts-card-mobile');
+    await page.setViewportSize({width:1380,height:920});
+    await capture('alerts-card');
+    await page.setViewportSize({width:375,height:812});
+    await card.getByText('No thanks').click();
+    await card.waitFor({state:'hidden'});
+    await openHome('off',false);
+    assert.deepEqual(await tokens(),[]);
     const button = find('#notificationsToggleBtn');
     await click('.mobile-nav [data-page="you"]');
     await click('[data-personal="profile"]');
@@ -359,6 +391,26 @@ async function browserCheck(env) {
     await button.getByText('Disable notifications').waitFor();
     await capture('push-button');
     await page.keyboard.press('Escape');
+    // On, so nothing to offer. If signing out stops it, the card is back despite the earlier "No thanks".
+    await openHome('on',false);
+    await page.evaluate(() => { window.subscription = null; });
+    await openHome('off',true);
+    // A failed try leaves the card up to try again.
+    await page.evaluate(() => { Notification.requestPermission = async () => 'default'; });
+    await card.getByText('Turn on').click();
+    await find('body').getByText('Notification permission denied.').waitFor();
+    await card.getByText('Turn on', {exact:true}).waitFor();
+    await page.evaluate(() => { Notification.requestPermission = async () => 'granted'; });
+    await env.withSecurityRulesDisabled(c => c.firestore().doc('users/maya').update({fcmTokens:[]}));
+    await card.getByText('Turn on').click();
+    await card.waitFor({state:'hidden'});
+    assert.deepEqual(await tokens(),['this-device']);
+    await openHome('on',false);
+    // Turning alerts off in the profile counts as a no.
+    await page.evaluate(() => import('/src/util/push.js').then(m => m.disablePush()));
+    await openHome('off',false);
+    await page.evaluate(() => import('/src/util/push.js').then(m => m.enablePush()));
+    await openHome('on',false);
     // Signing out drops this device's push subscription.
     await page.evaluate(() => window.enclaveGoPage('you'));
     await click('[data-personal="logout"]');

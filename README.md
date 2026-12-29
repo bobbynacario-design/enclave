@@ -105,6 +105,17 @@ Deploy the `announcePost`, `announceEvent`, `announceEventChange` and
 `eventReminders` functions, then push the static app. The Firestore rules don't
 change.
 
+## Alerts card on Home (v181)
+
+Home offers "Get alerts on this device" to anyone whose device could get pushes but
+isn't registered. "No thanks" hides it for that person on that device, and so does
+turning notifications off in Edit Profile. Turning them on clears that, so the card
+comes back if signing out stops the pushes. It stays hidden where notifications are
+blocked or the browser can't do them, which includes iPhones until Enclave is added to
+the Home Screen.
+
+App only: push the static app. No functions or rules change.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.

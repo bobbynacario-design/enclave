@@ -7,6 +7,14 @@
       <button data-go="messages">Messages</button>
     </div>
   </header>
+  <section class="home-alerts" aria-labelledby="homeAlertsTitle" hidden>
+    <div>
+      <h2 id="homeAlertsTitle">Get alerts on this device</h2>
+      <p>Hear about new posts and events in your circles, even when Enclave is closed.</p>
+    </div>
+    <button class="btn btn-ghost" type="button" data-alerts="no">No thanks</button>
+    <button class="btn btn-primary" type="button" data-alerts="on">Turn on</button>
+  </section>
   <section class="home-section home-invites" hidden>
     <div class="home-heading"><h2>Project invitations</h2></div>
     <div id="homeInvites" class="home-list" aria-live="polite"></div>
