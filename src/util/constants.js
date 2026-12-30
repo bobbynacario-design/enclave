@@ -1,4 +1,4 @@
-export const ASSET_VERSION = 'v184';
+export const ASSET_VERSION = 'v185';
 
 // The three original circles, owned by the owner-admin. Admins can assign
 // these directly; every other circle is created and managed by its members
@@ -16,7 +16,7 @@ export const LEGACY_CIRCLE_IDS = LEGACY_CIRCLES.map(function(c) { return c.id; }
 export const MAX_VISIBLE_CIRCLES = 29;
 
 export const FEED_PAGE_SIZE = 20;
-export const STRATEGY_APP_URL = 'https://bobbynacario-design.github.io/forensic-bi-strategy/';
+export const STRATEGY_APP_URL = 'https://bobbynacario-design.github.io/bobdailybriefing/#practice';
 
 export const VALID_PAGES = {
   home:      true,

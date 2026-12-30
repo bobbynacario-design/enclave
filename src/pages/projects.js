@@ -299,17 +299,17 @@ var renderRecoveryCard = function(detailEl, opts) {
         '</div>' +
       '</div>' +
       '<div class="recovery-card-tip">' +
-        '<strong>To reconnect:</strong> Open the Strategy app and use ' +
-        '<strong>Create Collaboration Space</strong> or <strong>Relink Existing</strong> to re-establish the bridge.' +
+        '<strong>To reconnect</strong>, open the correct project in Enclave, ' +
+        'copy its ID, then update the link in Daybook Practice.' +
       '</div>' +
       '<div class="recovery-card-actions">' +
-        '<a href="' + STRATEGY_APP_URL + '" target="forensicBiStrategy" class="btn btn-primary">' +
+        '<a href="' + STRATEGY_APP_URL + '" target="_blank" rel="noopener noreferrer" class="btn btn-primary">' +
           '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle;margin-right:4px;">' +
             '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>' +
             '<polyline points="15 3 21 3 21 9"></polyline>' +
             '<line x1="10" y1="14" x2="21" y2="3"></line>' +
           '</svg>' +
-          'Open Strategy' +
+          'Open Daybook Practice' +
         '</a>' +
         '<button id="' + recoveryBackId + '" class="btn btn-ghost">Browse Projects</button>' +
         '<button id="' + recoveryRelinkBtnId + '" class="btn btn-ghost">Try another ID</button>' +
@@ -400,7 +400,7 @@ var loadProjectDetail = function(projectId) {
     if (!snap.exists()) {
       renderRecoveryCard(detailEl, {
         title: 'Collaboration space not found',
-        message: 'This project was deleted or the link from your Strategy app is out of date.',
+        message: 'This project was deleted or the saved project link is out of date.',
         idSuffix: ''
       });
       return;
@@ -640,10 +640,10 @@ var renderProjectDetail = function(p) {
           '<span>Back to Projects</span>' +
         '</button>' +
         (p.originApp === 'roadmap' ?
-          '<a href="' + STRATEGY_APP_URL + '" target="forensicBiStrategy" ' +
+          '<a href="' + STRATEGY_APP_URL + '" target="_blank" rel="noopener noreferrer" ' +
              'style="display:inline-flex;align-items:center;gap:4px;background:#C8A96E18;border:1px solid #C8A96E40;' +
                     'color:#C8A96E;border-radius:20px;padding:3px 12px;text-decoration:none;font-size:11px;font-weight:600;">' +
-            'Open Strategy' +
+            'Open Daybook Practice' +
           '</a>'
         : '') +
       '</div>' +
