@@ -51,14 +51,21 @@ async function run() {
     assert.ok(script.endsWith('/enclave/sw.js'));
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
 
+    // Chrome can drop an alert from its list if asked for the list while still
+    // showing it, so wait until it has been shown.
+    await worker.evaluate(() => {
+      const show = self.registration.showNotification.bind(self.registration);
+      self.registration.showNotification = async (...args) => { await show(...args); self.shown = true; };
+    });
     const push = async (params, page) => {
+      await worker.evaluate(() => { self.shown = false; });
       await cdp.send('ServiceWorker.deliverPushMessage', { origin, registrationId, data: JSON.stringify({
         from: '1', notification: { title: 'Enclave', body: 'Ana added "Dinner" to Family' },
         data: { type: 'circle-event', page: page || 'events', params: JSON.stringify(params) },
         fcmOptions: { link: 'https://example.test/' }
       }) });
       for (let i = 0; i < 30; i++) {
-        const shown = await worker.evaluate(async () => (await self.registration.getNotifications())
+        const shown = await worker.evaluate(async () => (self.shown ? await self.registration.getNotifications() : [])
           .map(n => ({ title: n.title, body: n.body, data: n.data })));
         if (shown.length) return shown;
         await new Promise(done => setTimeout(done, 100));
