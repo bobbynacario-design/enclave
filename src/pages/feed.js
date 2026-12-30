@@ -13,6 +13,7 @@ import {
   onSnapshot,
   getDoc,
   getDocs,
+  getDocsFromServer,
   serverTimestamp,
   runTransaction,
   arrayUnion,
@@ -374,8 +375,67 @@ export function leaveFeed() {
   clearPhotoAttachments();
 }
 
+// Goes up when the feed starts again, so a page asked for before then is dropped.
+var feedRun = 0;
+
+// Same order as the feed query. A post still being sent has no timestamp yet.
+var isOlderPost = function(a, b) {
+  return !!a.timestamp && !!b.timestamp &&
+    (a.timestamp < b.timestamp || (a.timestamp <= b.timestamp && a.id < b.id));
+};
+
+var toPost = function(d) {
+  var data = d.data();
+  data.id = d.id;
+  return data;
+};
+
+// The live listener only covers the newest page, so posts that newer ones push
+// off it move to olderPosts, and come back out if they return to the page. A
+// post that leaves the page any other way is gone.
+var applyLivePosts = function(snap) {
+  var posts = snap.docs.map(toPost);
+  var full = posts.length === FEED_PAGE_SIZE;
+  var oldestDoc = snap.docs.filter(function(d) { return !d.metadata.hasPendingWrites; }).pop();
+  var oldest = oldestDoc && toPost(oldestDoc);
+  var onPage = new Set(posts.map(function(post) { return post.id; }));
+
+  // Offline for longer than a page of posts: the new page no longer joins up
+  // with what's held. Start again from it rather than hide the gap.
+  var synced = !snap.metadata.fromCache;
+  if (synced && feedState.syncedPosts.length > 0 &&
+      !feedState.syncedPosts.some(function(post) { return onPage.has(post.id); })) {
+    feedRun += 1;
+    feedState.syncedPosts = [];
+    feedState.olderPosts = [];
+    feedState.lastDoc = null;
+  }
+
+  var pushedOff = full && oldest ? feedState.syncedPosts.filter(function(post) {
+    return !onPage.has(post.id) && isOlderPost(post, oldest);
+  }) : [];
+  feedState.livePosts = posts;
+  feedState.olderPosts = pushedOff.concat(feedState.olderPosts.filter(function(post) {
+    return !(synced && onPage.has(post.id)) &&
+      !pushedOff.some(function(pushed) { return pushed.id === post.id; });
+  }));
+
+  // Pages only join up when they come from the server. Before it answers, the
+  // cache can offer a few scattered posts, such as pinned ones.
+  if (!synced) return;
+  feedState.syncedPosts = posts;
+  if (!oldest) {
+    feedState.hasMore = false;
+  } else if (!feedState.lastDoc || isOlderPost(oldest, toPost(feedState.lastDoc))) {
+    feedState.lastDoc = oldestDoc;
+    feedState.hasMore = full;
+  }
+};
+
 var subscribeFeed = function() {
+  feedRun += 1;
   feedState.livePosts = [];
+  feedState.syncedPosts = [];
   feedState.olderPosts = [];
   feedState.hasMore = false;
   feedState.loadingMore = false;
@@ -417,25 +477,13 @@ var subscribeFeed = function() {
       renderFeedList();
     }, () => showToast('This post is no longer available.', 'info')));
   }
-  stops.push(onSnapshot(q, function(snap) {
-    feedState.livePosts = [];
-    snap.forEach(function(d) {
-      var data = d.data();
-      data.id = d.id;
-      feedState.livePosts.push(data);
-    });
-
-    if (snap.empty) {
-      if (feedState.olderPosts.length === 0) {
-        feedState.lastDoc = null;
-      }
-      feedState.hasMore = false;
-    } else {
-      if (feedState.olderPosts.length === 0 || !feedState.lastDoc) {
-        feedState.lastDoc = snap.docs[snap.docs.length - 1];
-      }
-      feedState.hasMore = snap.docs.length === FEED_PAGE_SIZE;
-    }
+  var first = true;
+  stops.push(onSnapshot(q, { includeMetadataChanges: true }, function(snap) {
+    var hadMore = feedState.hasMore;
+    applyLivePosts(snap);
+    // Often only the sync state has changed. That's nothing to redraw for.
+    if (!first && snap.docChanges().length === 0 && feedState.hasMore === hadMore) return;
+    first = false;
 
     ensureTargetPostLoaded().then(function() {
       if (feedState.filter === 'saved' && !feedState.savedPostsLoaded) return null;
@@ -544,6 +592,7 @@ var loadMoreFeedPosts = function() {
   if (feedState.loadingMore || !feedState.lastDoc) return;
 
   const currentList = document.getElementById('feedList');
+  const run = feedRun;
   feedState.loadingMore = true;
   renderFeedList();
 
@@ -555,17 +604,11 @@ var loadMoreFeedPosts = function() {
     limit(FEED_PAGE_SIZE)
   );
 
-  getDocs(q).then(function(snap) {
-    if (!currentList?.isConnected) return;
-    var nextPosts = [];
+  // Not from the cache: offline, that would look like the end of the feed.
+  getDocsFromServer(q).then(function(snap) {
+    if (!currentList?.isConnected || run !== feedRun) return;
 
-    snap.forEach(function(d) {
-      var data = d.data();
-      data.id = d.id;
-      nextPosts.push(data);
-    });
-
-    feedState.olderPosts = feedState.olderPosts.concat(nextPosts);
+    feedState.olderPosts = feedState.olderPosts.concat(snap.docs.map(toPost));
     feedState.hasMore = snap.docs.length === FEED_PAGE_SIZE;
 
     if (!snap.empty) {
@@ -1246,6 +1289,9 @@ var handleDeletePost = function(postId, authorId) {
     if (!confirmed) return;
 
     deleteDoc(doc(db, 'posts', postId)).then(function() {
+      // Only the newest page hears about this by itself.
+      feedState.olderPosts = feedState.olderPosts.filter(function(post) { return post.id !== postId; });
+      renderFeedList();
       if (authorId && document.getElementById('profilePosts')) {
         loadProfileRecentPosts(authorId);
       }

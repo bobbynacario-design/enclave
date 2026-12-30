@@ -20,8 +20,9 @@ export const eventsState = {
 };
 
 export const feedState = {
-  livePosts:   [],
-  olderPosts:  [],
+  livePosts:   [],   // newest page, kept live
+  syncedPosts: [],   // that page as the server last confirmed it
+  olderPosts:  [],   // everything else on screen
   filter:      'all',
   savedPosts:  [],
   savedPostsLoaded: false,

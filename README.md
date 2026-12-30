@@ -182,12 +182,14 @@ node tests/alerts.cjs
 node tests/polls.cjs
 node tests/push.cjs
 node tests/messages.cjs
+node tests/feed.cjs
 node tests/access.cjs
 ```
 
-All six can run at the same time. `push.cjs` needs Playwright and Chrome but no
-emulator. `messages.cjs` and `access.cjs` need both. `access.cjs` covers opening
-Enclave on a dropped connection, without an invite and without permission.
+All seven can run at the same time. `push.cjs` needs Playwright and Chrome but no
+emulator. `messages.cjs`, `feed.cjs` and `access.cjs` need both. `access.cjs`
+covers opening Enclave on a dropped connection, without an invite and without
+permission. `feed.cjs` covers loading more posts while others arrive and go.
 
 Omit `--browser` for the rules, digest and invitation checks alone. Browser checks
 use local SDK files, a simulated signed-in account and real emulator rules. They
