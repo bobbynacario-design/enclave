@@ -44,7 +44,7 @@ import { releasePushDevice } from '../util/push.js';
 
 import { showToast } from '../ui/toast.js';
 
-import { renderShell, applyURLState } from '../util/shell-bridge.js';
+import { renderShell, applyURLState, renderAccessRetry } from '../util/shell-bridge.js';
 
 // ─── Auth: friendly error handler ────────────────────────────────────────────
 var handleSignInError = function(err) {
@@ -107,8 +107,8 @@ var runSignOut = function(accessDenied) {
   resetResourcesState();
   resetShellRealtime();
 
-  // A failed access check can just be a bad connection, so that alone leaves
-  // pushes on. Not waited for: signing out must never hang on it.
+  // A refused access check doesn't prove the invite is gone, so that alone
+  // leaves pushes on. Not waited for: signing out must never hang on it.
   if (accessDenied !== 'rules-error') releasePushDevice();
 
   return signOut(auth).catch(function(err) {
@@ -296,6 +296,13 @@ export var refreshEmailVerification = function() {
 };
 
 // ─── Auth: allowlist check ────────────────────────────────────────────────────
+// Only an answer from the server signs anyone out. These codes mean it refused
+// to let this session read its own invite. Asking again with the same token
+// gets the same refusal, but signing in again gets a fresh token. Every other
+// failure (offline, timed out, over quota) says nothing about the invite, so
+// the member stays signed in and can try again.
+var REFUSED_CODES = ['permission-denied', 'unauthenticated'];
+
 export var checkAllowlist = function(user) {
   if (!user.email) {
     runSignOut('no-email');
@@ -321,7 +328,13 @@ export var checkAllowlist = function(user) {
     }
   }).catch(function(err) {
     logError('Allowlist check failed', err);
-    runSignOut('rules-error');
+    // Signed out while the check was running: leave the login screen alone.
+    if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
+    if (REFUSED_CODES.indexOf(err && err.code) !== -1) {
+      runSignOut('rules-error');
+    } else {
+      renderAccessRetry(user);
+    }
   });
 };
 

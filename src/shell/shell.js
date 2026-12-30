@@ -428,6 +428,43 @@ export var renderVerifyEmail = function(user) {
   document.addEventListener('visibilitychange', onReturn);
 };
 
+// ─── Render: access check got no answer ───────────────────────────────────────
+// Shown to a signed-in member when the allowlist check couldn't be made, usually
+// on a weak connection. Nothing from Firestore loads until a check passes.
+export var renderAccessRetry = function(user) {
+  var app = document.getElementById('app');
+
+  app.innerHTML =
+    '<main class="login-wrap" aria-labelledby="accessRetryTitle">' +
+      '<div class="login-shell login-shell--single">' +
+        '<aside class="login-card">' +
+          '<p class="login-card-kicker">Member access</p>' +
+          '<h2 id="accessRetryTitle">Couldn\'t check your access</h2>' +
+          '<p class="login-card-desc" role="alert">You\'re still signed in as <strong>' + escapeHTML(user.email) + '</strong>. ' +
+            'Check your connection, then try again.</p>' +
+          '<button type="button" class="btn btn-primary login-submit" id="accessRetryBtn">Try again</button>' +
+          '<div class="login-verify-actions">' +
+            '<button type="button" class="login-link" id="accessSignOutBtn">Use a different account</button>' +
+          '</div>' +
+        '</aside>' +
+      '</div>' +
+    '</main>';
+
+  var retryBtn = document.getElementById('accessRetryBtn');
+
+  var retry = function() {
+    window.removeEventListener('online', retry);
+    // Signing out replaces this screen, and then there is nothing to check.
+    if (!document.body.contains(retryBtn)) return;
+    renderLoading('Checking access...');
+    checkAllowlist(user);
+  };
+
+  retryBtn.addEventListener('click', retry);
+  window.addEventListener('online', retry);
+  document.getElementById('accessSignOutBtn').addEventListener('click', handleSignOut);
+};
+
 // ─── Render: app shell (logged in) ───────────────────────────────────────────
 export var renderShell = function() {
   var appEl = document.getElementById('app');

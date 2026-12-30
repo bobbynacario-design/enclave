@@ -21,7 +21,8 @@ import {
   registerPanelCirclesLoader,
   registerShellRenderer,
   registerURLApplier,
-  registerCirclesRefresher
+  registerCirclesRefresher,
+  registerAccessRetryRenderer
 } from './src/util/shell-bridge.js';
 
 import { checkAllowlist } from './src/auth/auth.js';
@@ -50,6 +51,7 @@ import {
   renderLogin,
   renderLoading,
   renderVerifyEmail,
+  renderAccessRetry,
   loadPanelCircles,
   refreshCircleAccess
 } from './src/shell/shell.js';
@@ -68,6 +70,7 @@ registerPanelCirclesLoader(function() { loadPanelCircles(); });
 registerShellRenderer(function()      { renderShell(); });
 registerURLApplier(function()         { applyURLState(); });
 registerCirclesRefresher(function()   { return refreshCircleAccess(); });
+registerAccessRetryRenderer(function(user) { renderAccessRetry(user); });
 
 const openLink = function(page, params) {
   if (page && VALID_PAGES[page]) {
