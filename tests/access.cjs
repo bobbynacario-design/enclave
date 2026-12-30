@@ -17,6 +17,7 @@ const port = 18391;
 const origin = 'http://' + host + ':' + port;
 
 const maya = { uid: 'maya', email: 'maya@example.test', displayName: 'Maya Lee', emailVerified: true };
+const newcomer = { uid: 'ana', email: 'ana@example.test', displayName: 'Ana Cole', emailVerified: true };
 const stranger = { uid: 'sam', email: 'sam@example.test', displayName: 'Sam Roe', emailVerified: true };
 const noEmail = { uid: 'kit', email: null, displayName: 'Kit Moss', emailVerified: true };
 
@@ -37,15 +38,36 @@ const authStub = `
     sendEmailVerification=null,sendPasswordResetEmail=null,updateProfile=null,reload=null;
 `;
 
+// The real Firestore SDK, except that reading a document can cut the connection
+// straight afterwards, or be refused until the member's token is refreshed.
+const firestoreStub = `
+  import * as real from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js?real';
+  export * from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js?real';
+  export async function getDoc(ref){
+    if (window.staleToken && ref.path.startsWith('allowlist/')) {
+      throw Object.assign(new Error('Missing or insufficient permissions.'),{code:'permission-denied'});
+    }
+    const snap = await real.getDoc(ref);
+    if (window.cutAfter && ref.path.startsWith(window.cutAfter)) {
+      window.cutAfter = ''; await window.cutConnection();
+    }
+    return snap;
+  }
+`;
+
 // Opens Enclave as `user` in its own browser profile. net.mode is 'up',
-// 'down' (requests fail) or 'stalled' (requests never answer).
-async function open(browser, user, { mode = 'up', verifiedToken = true } = {}) {
+// 'down' (requests fail) or 'stalled' (requests never answer). `cutAfter` goes
+// down once a document under that path has been read. `staleToken` is a token
+// from before the email was verified; `refresh: 'fails'` can't replace it.
+async function open(browser, user, { mode = 'up', verifiedToken = true, cutAfter = '', staleToken = false, refresh = '' } = {}) {
   const context = await browser.newContext({ viewport: { width: 375, height: 812 }, serviceWorkers: 'block' });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
   const net = { mode, checks: 0 };
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
+  await page.exposeFunction('cutConnection', () => { net.mode = 'down'; });
+  await page.addInitScript(o => Object.assign(window, o), { cutAfter, staleToken, refresh, refreshes: 0 });
   const token = { sub: user.uid, email: user.email || undefined, email_verified: verifiedToken };
   await page.route('**/*', async route => {
     const u = new URL(route.request().url());
@@ -60,6 +82,7 @@ async function open(browser, user, { mode = 'up', verifiedToken = true } = {}) {
       const name = path.basename(u.pathname);
       if (name === 'firebase-auth.js') return js(authStub);
       if (name === 'firebase-messaging.js') return js('export async function getToken(){} export async function deleteToken(){}');
+      if (name === 'firebase-firestore.js' && !u.search) return js(firestoreStub);
       return js(fs.readFileSync(path.join(sdk, name), 'utf8').replaceAll(/firebasejs\/[^/]+\//g, 'firebasejs/9.23.0/'));
     }
     if (u.origin !== origin) return route.fulfill({ body: '' });
@@ -70,6 +93,11 @@ async function open(browser, user, { mode = 'up', verifiedToken = true } = {}) {
       export const db = getFirestore(app);
       connectFirestoreEmulator(db,'${host}',${port},{mockUserToken:${JSON.stringify(token)}});
       export const auth = {currentUser: localStorage.getItem('signedOut') ? null : ${JSON.stringify(user)}};
+      if (auth.currentUser) auth.currentUser.getIdToken = async () => {
+        window.refreshes++;
+        if (window.refresh === 'fails') throw Object.assign(new Error('offline'),{code:'auth/network-request-failed'});
+        window.staleToken = false;
+      };
       export const storage={},functions={},googleProvider={},messagingPromise=Promise.resolve(null);
     `);
     if (u.pathname === '/') return route.fulfill({ contentType: 'text/html', body: fs.readFileSync(path.join(root, 'index.html'), 'utf8').replace("if ('serviceWorker' in navigator)", 'if (false)') });
@@ -81,6 +109,7 @@ async function open(browser, user, { mode = 'up', verifiedToken = true } = {}) {
   return {
     page, net,
     find: selector => page.locator(selector),
+    circles: () => page.evaluate(async () => (await import('/src/state.js')).state.circles),
     signedIn: () => page.evaluate(() => !localStorage.getItem('signedOut')),
     close: async () => { assert.deepEqual(errors, []); await context.close(); }
   };
@@ -90,10 +119,10 @@ const heldTitle = "Couldn't check your access";
 
 // The member is kept signed in, told what happened and shown nothing private.
 async function assertHeld(app) {
-  await app.find('#accessRetryBtn').or(app.find('#googleSignInBtn')).waitFor();
+  await app.find('#accessRetryBtn, #googleSignInBtn, .shell').first().waitFor();
   assert.ok(await app.signedIn(), 'the member was signed out');
+  assert.equal(await app.find('.shell').count(), 0, 'the app opened without a finished check');
   await app.find('h2').getByText(heldTitle).waitFor();
-  assert.equal(await app.find('.shell').count(), 0);
 }
 
 async function assertSignedOut(app, title) {
@@ -144,6 +173,48 @@ const checks = {
     await app.close();
   },
 
+  async 'connection lost before the member record loads'(browser) {
+    const app = await open(browser, maya, { cutAfter: 'allowlist/' });
+    await assertHeld(app);
+    app.net.mode = 'up';
+    await app.find('#accessRetryBtn').click();
+    await app.find('.shell').waitFor();
+    assert.deepEqual(await app.circles(), ['family']);
+    await app.close();
+  },
+
+  async 'connection lost on a first visit'(browser, record) {
+    const app = await open(browser, newcomer, { cutAfter: 'allowlist/' });
+    await assertHeld(app);
+    app.net.mode = 'up';
+    await app.find('#accessRetryBtn').click();
+    await app.find('.shell').waitFor();
+    assert.deepEqual((await record(newcomer.uid)).circles, ['family']);
+    await app.close();
+  },
+
+  // Everything needed to open is loaded, so saving "last seen" can wait.
+  async 'connection lost after the member record loads'(browser) {
+    const app = await open(browser, maya, { cutAfter: 'users/' });
+    await app.find('.shell').waitFor();
+    assert.deepEqual(await app.circles(), ['family']);
+    await app.close();
+  },
+
+  async 'email verified since the token was issued'(browser) {
+    const app = await open(browser, maya, { staleToken: true });
+    await app.find('.shell, #googleSignInBtn').first().waitFor();
+    assert.ok(await app.signedIn(), 'the member was signed out');
+    await app.find('.shell').waitFor();
+    await app.close();
+  },
+
+  async 'offline while refreshing the token'(browser) {
+    const app = await open(browser, maya, { staleToken: true, refresh: 'fails' });
+    await assertHeld(app);
+    await app.close();
+  },
+
   async 'signing out from the retry screen'(browser) {
     const app = await open(browser, maya, { mode: 'down' });
     await assertHeld(app);
@@ -190,6 +261,8 @@ const checks = {
 
   async 'refused by the rules'(browser) {
     const app = await open(browser, maya, { verifiedToken: false });
+    await app.find('.login-error-title').waitFor();
+    assert.equal(await app.page.evaluate(() => window.refreshes), 1, 'the token should be refreshed once');
     await assertSignedOut(app, "Couldn't verify access");
     await app.close();
   }
@@ -204,12 +277,17 @@ async function run() {
     await env.clearFirestore();
     await env.withSecurityRulesDisabled(async context => {
       const db = context.firestore();
-      await db.doc('allowlist/' + maya.email).set({ email: maya.email, circles: [] });
-      await db.doc('users/maya').set({ uid: 'maya', name: 'Maya Lee', email: maya.email, circles: [] });
+      for (const { email } of [maya, newcomer]) await db.doc('allowlist/' + email).set({ email, circles: ['family'] });
+      await db.doc('users/maya').set({ uid: 'maya', name: 'Maya Lee', email: maya.email, circles: ['family'] });
     });
+    const record = async uid => {
+      let data;
+      await env.withSecurityRulesDisabled(async c => { data = (await c.firestore().doc('users/' + uid).get()).data(); });
+      return data || {};
+    };
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     // Each has its own browser profile, so they can run side by side.
-    const results = await Promise.allSettled(Object.values(checks).map(check => check(browser)));
+    const results = await Promise.allSettled(Object.values(checks).map(check => check(browser, record)));
     let failed = 0;
     Object.keys(checks).forEach((name, i) => {
       const { status, reason } = results[i];

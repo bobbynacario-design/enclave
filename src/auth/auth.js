@@ -297,11 +297,27 @@ export var refreshEmailVerification = function() {
 
 // ─── Auth: allowlist check ────────────────────────────────────────────────────
 // Only an answer from the server signs anyone out. These codes mean it refused
-// to let this session read its own invite. Asking again with the same token
-// gets the same refusal, but signing in again gets a fresh token. Every other
+// to let this session read its own invite, even with a fresh token. Every other
 // failure (offline, timed out, over quota) says nothing about the invite, so
 // the member stays signed in and can try again.
 var REFUSED_CODES = ['permission-denied', 'unauthenticated'];
+
+var isRefused = function(err) {
+  return REFUSED_CODES.indexOf(err && err.code) !== -1;
+};
+
+// Opening Enclave from the verification email uses a token issued before the
+// email was verified, which the rules refuse. So a refusal gets one more try
+// with a new token.
+var readInvite = function(user) {
+  var ref = doc(db, 'allowlist', user.email.toLowerCase());
+  return getDoc(ref).catch(function(err) {
+    if (!isRefused(err)) throw err;
+    return user.getIdToken(true).then(function() {
+      return getDoc(ref);
+    });
+  });
+};
 
 export var checkAllowlist = function(user) {
   if (!user.email) {
@@ -309,28 +325,23 @@ export var checkAllowlist = function(user) {
     return;
   }
 
-  var emailKey = user.email.toLowerCase();
-  var ref      = doc(db, 'allowlist', emailKey);
-
-  getDoc(ref).then(function(snap) {
-    if (snap.exists()) {
-      state.user = user;
-      upsertUserDoc(user, snap.data() || {}).then(function() {
-        applyURLState();
-        renderShell();
-      }).catch(function(err) {
-        logError('User bootstrap failed', err);
-        applyURLState();
-        renderShell();
-      });
-    } else {
+  readInvite(user).then(function(snap) {
+    if (!snap.exists()) {
       runSignOut('no-invite');
+      return;
     }
+    // Enclave only opens once the member's own record is loaded. Without it
+    // they would see no circles, and a new member would never get a record.
+    return upsertUserDoc(user, snap.data() || {}).then(function() {
+      state.user = user;
+      applyURLState();
+      renderShell();
+    });
   }).catch(function(err) {
     logError('Allowlist check failed', err);
     // Signed out while the check was running: leave the login screen alone.
     if (!auth.currentUser || auth.currentUser.uid !== user.uid) return;
-    if (REFUSED_CODES.indexOf(err && err.code) !== -1) {
+    if (isRefused(err)) {
       runSignOut('rules-error');
     } else {
       renderAccessRetry(user);
@@ -365,7 +376,9 @@ var upsertUserDoc = function(user, allowlistEntry) {
       // in step with the allowlist), so read it rather than rewrite it.
       state.circles = normalizeCircles(existing.circles);
 
-      return updateDoc(ref, base).catch(function(err) {
+      // Not waited for: this only refreshes the name, photo and last seen, and
+      // on a weak connection it doesn't finish until the connection is back.
+      updateDoc(ref, base).catch(function(err) {
         logError('User doc update failed', err);
       });
     } else {
