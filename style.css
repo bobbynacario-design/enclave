@@ -4130,14 +4130,35 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
 }
 
 /* ─── Messages ───────────────────────────────────────────────────────────── */
+/* The page fills the screen and the people list and chat scroll inside it, so
+   a chat can open at its newest message with the compose box in view. */
+.shell[data-current-page="messages"] .shell-main {
+  display: flex;
+  flex-direction: column;
+  height: max(100vh, 560px);
+  height: max(100dvh, 560px);
+}
+
+.shell[data-current-page="messages"] [data-slot="page"] {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .messages-shell {
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 16px;
-  min-height: 640px;
 }
 
 .messages-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
@@ -4249,8 +4270,10 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
 }
 
 .messages-people-list {
-  display: flex;
-  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .messages-person {
@@ -4371,7 +4394,8 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
 .messages-thread {
   display: flex;
   flex-direction: column;
-  min-height: 640px;
+  min-height: 0;
+  margin-bottom: 0;
   padding: 0;
   overflow: hidden;
 }
@@ -4407,8 +4431,15 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
 
 .messages-thread-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px 20px;
+}
+
+.messages-load-older {
+  padding: 8px 0;
+  text-align: center;
 }
 
 .messages-empty-state {
@@ -4552,6 +4583,7 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
 .message-image img {
   display: block;
   width: 100%;
+  height: auto;
   max-height: 320px;
   object-fit: cover;
   border-radius: 12px;
@@ -4716,20 +4748,10 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
   cursor: not-allowed;
 }
 
+/* No room for both: show the people list or the open chat. */
 @media (max-width: 900px) {
   .messages-shell {
-    grid-template-columns: 1fr;
-    min-height: auto;
-  }
-
-  .messages-thread {
-    min-height: 520px;
-  }
-}
-
-@media (max-width: 720px) {
-  .messages-shell {
-    display: block;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .messages-shell .messages-thread {
@@ -4748,6 +4770,12 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
     display: inline-flex;
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+@media (max-width: 720px) {
+  .page-header:has(+ .messages-shell.has-active-thread) {
+    display: none;
   }
 
   .messages-search .form-input,
@@ -4768,17 +4796,12 @@ input[type="time"].edit-input::-webkit-calendar-picker-indicator:hover {
     font-size: 17px;
   }
 
-  .messages-thread {
-    min-height: 460px;
-    margin-bottom: 84px;
-  }
-
   .messages-thread-list {
     padding: 18px 16px;
   }
 
   .messages-compose {
-    padding: 14px 16px max(88px, env(safe-area-inset-bottom));
+    padding: 14px 16px;
   }
 }
 

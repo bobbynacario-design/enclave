@@ -48,13 +48,13 @@ export const adminState = {
 export const messagesState = {
   members:                 [],
   conversations:           [],
+  membersStatus:           'loading',
+  conversationsStatus:     'loading',
   activePeerId:            null,
   activeConversationId:    null,
-  thread:                  [],
-  olderMessages:           [],
-  hasMoreMessages:         false,
-  loadingOlder:            false,
-  oldestDoc:               null,
+  // Messages loaded this session, by conversation id, so going back to a
+  // chat shows it at once. See openThread in pages/messages.js.
+  threads:                 {},
   totalUnread:             0,
   unsubscribeConversations: null,
   unsubscribeThread:        null,
@@ -88,9 +88,11 @@ export const resetMessagesState = function(fullReset) {
 
   messagesState.activePeerId = null;
   messagesState.activeConversationId = null;
-  messagesState.thread = [];
 
   if (fullReset !== false) {
+    messagesState.threads = {};
+    messagesState.membersStatus = 'loading';
+    messagesState.conversationsStatus = 'loading';
     if (messagesState.unsubscribeConversations) {
       messagesState.unsubscribeConversations();
       messagesState.unsubscribeConversations = null;

@@ -153,6 +153,19 @@ failed invocations with a stable notification ID for each recipient.
 
 Deploy Firestore rules and the announcePost, announceEvent and announceEventCancellation functions before publishing the client. Existing indexes and Storage rules support these features.
 
+## Messages (v186)
+
+A chat opens at its newest message and scrolls inside the page, with the compose box
+always in view. "Load older messages" keeps the reader's place. Messages already seen
+are kept until sign-out, so going back to a chat shows it at once. Below 900px the
+people list and the open chat take turns, and a chat is only marked read once it is on
+screen.
+
+A message shows as "Sending…" straight away. It is written in one batch with the
+conversation's preview and unread count. A refused message gives its text back.
+
+App only: push the static app. No functions, rules or indexes change.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.
@@ -168,10 +181,11 @@ node tests/circles.cjs --browser
 node tests/alerts.cjs
 node tests/polls.cjs
 node tests/push.cjs
+node tests/messages.cjs
 ```
 
-All four can run at the same time. `push.cjs` needs Playwright and Chrome but no
-emulator.
+All five can run at the same time. `push.cjs` needs Playwright and Chrome but no
+emulator. `messages.cjs` needs both.
 
 Omit `--browser` for the rules, digest and invitation checks alone. Browser checks
 use local SDK files, a simulated signed-in account and real emulator rules. They

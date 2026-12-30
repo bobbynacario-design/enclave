@@ -3,7 +3,6 @@ import { syncHomeInbox } from './home.js';
 import {
   doc,
   collection,
-  addDoc,
   updateDoc,
   query,
   where,
@@ -12,9 +11,12 @@ import {
   startAfter,
   onSnapshot,
   getDocs,
+  getDocsFromServer,
   serverTimestamp,
   Timestamp,
   runTransaction,
+  writeBatch,
+  increment,
   deleteField
 } from 'https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore.js';
 import { db } from '../../firebase.js';
@@ -78,6 +80,7 @@ var formatListTime = function(ms) {
 
 var PRESENCE_ONLINE_MS = 5 * 60 * 1000;
 var TYPING_VISIBLE_MS = 8000;
+var MESSAGE_PAGE = 100;
 var MESSAGE_FILTER_KEY = 'enclave_message_filter';
 var messagesListFilter = 'all';
 var messagesListSearch = '';
@@ -170,8 +173,26 @@ var syncMessagesUnreadState = function() {
   if (filterCount) filterCount.textContent = unreadConversations > 99 ? '99+' : String(unreadConversations);
 };
 
+// Typing pings and read receipts call the renderers every few seconds, so
+// leave the page alone unless something it shows has changed.
+var renderedHTML = new WeakMap();
+
+var setHTML = function(el, html) {
+  if (renderedHTML.get(el) === html) return false;
+  renderedHTML.set(el, html);
+  el.innerHTML = html;
+  return true;
+};
+
+// On a phone the people list can cover the selected chat.
+var isThreadShowing = function(conversationId) {
+  var listEl = document.getElementById('messagesThreadList');
+  return !!listEl && listEl.getClientRects().length > 0 &&
+    messagesState.activeConversationId === conversationId;
+};
+
 var markConversationRead = function(conversationId) {
-  if (!state.user || !conversationId) return Promise.resolve();
+  if (!state.user || !conversationId || !isThreadShowing(conversationId)) return Promise.resolve();
 
   var conversation = messagesState.conversations.find(function(item) {
     return item.id === conversationId;
@@ -228,8 +249,15 @@ var renderMessagesPeopleList = function() {
   var list = document.getElementById('messagesPeopleList');
   if (!list) return;
 
+  if (messagesState.membersStatus !== 'ready') {
+    if (messagesState.membersStatus === 'failed') {
+      setHTML(list, '<div class="messages-empty-state text-muted">Failed to load members.</div>');
+    }
+    return;
+  }
+
   if (messagesState.members.length === 0) {
-    list.innerHTML = '<div class="empty-state"><div class="empty-state-title">No members found</div><p class="empty-state-text">Members will appear here once they\'ve signed in.</p></div>';
+    setHTML(list, '<div class="empty-state"><div class="empty-state-title">No members found</div><p class="empty-state-text">Members will appear here once they\'ve signed in.</p></div>');
     var noMembersSummary = document.getElementById('messagesResultsSummary');
     if (noMembersSummary) noMembersSummary.textContent = 'No people available';
     return;
@@ -281,7 +309,7 @@ var renderMessagesPeopleList = function() {
     var emptyText = messagesListSearch
       ? 'Try another name, role, email, or message.'
       : 'There are no unread conversations right now.';
-    list.innerHTML = '<div class="messages-empty-state"><div class="empty-state-title">' + escapeHTML(emptyTitle) + '</div><p class="empty-state-text">' + escapeHTML(emptyText) + '</p><button type="button" class="btn btn-ghost" data-reset-messages-view>Show everyone</button></div>';
+    setHTML(list, '<div class="messages-empty-state"><div class="empty-state-title">' + escapeHTML(emptyTitle) + '</div><p class="empty-state-text">' + escapeHTML(emptyText) + '</p><button type="button" class="btn btn-ghost" data-reset-messages-view>Show everyone</button></div>');
     var resetBtn = list.querySelector('[data-reset-messages-view]');
     if (resetBtn) resetBtn.onclick = function() {
       messagesListFilter = 'all';
@@ -295,7 +323,7 @@ var renderMessagesPeopleList = function() {
     return;
   }
 
-  list.innerHTML = members.map(function(member) {
+  var changed = setHTML(list, members.map(function(member) {
     var active = member.uid === messagesState.activePeerId ? ' active' : '';
     var initials = escapeHTML(getInitials(member.name || member.email || '?'));
     var name = escapeHTML(member.name || member.email || 'Member');
@@ -326,9 +354,9 @@ var renderMessagesPeopleList = function() {
           '</div>' +
         '</div>' +
       '</button>';
-  }).join('');
+  }).join(''));
 
-  list.querySelectorAll('[data-open-message]').forEach(function(btn) {
+  if (changed) list.querySelectorAll('[data-open-message]').forEach(function(btn) {
     btn.addEventListener('click', function() {
       messagesMobileThreadOpen = true;
       openMessageThread(btn.dataset.openMessage);
@@ -454,17 +482,23 @@ var subscribePeerPresence = function(peerId) {
 
 var renderMessageBubble = function(message, mine, peerReadAtMs, imageIndexRef) {
   var createdMs = getFirestoreTimeMs(message.createdAt);
-  var timeLabel = createdMs > 0 ? formatClockTime(new Date(createdMs)) : '';
+  var timeLabel = message.pending ? 'Sending…'
+    : (createdMs > 0 ? formatClockTime(new Date(createdMs)) : '');
   var ticksHtml = '';
-  if (mine) {
+  if (mine && !message.pending) {
     var seen = peerReadAtMs > 0 && createdMs > 0 && createdMs <= peerReadAtMs;
     ticksHtml = '<span class="message-ticks' + (seen ? ' seen' : '') + '">' + (seen ? '✓✓' : '✓') + '</span>';
   }
 
   var imageHtml = '';
   if (message.imageUrl) {
+    // Known dimensions hold the photo's space, so the chat doesn't shift
+    // when it arrives.
+    var sizeAttrs = message.imageW > 0 && message.imageH > 0
+      ? ' width="' + Number(message.imageW) + '" height="' + Number(message.imageH) + '"'
+      : '';
     imageHtml = '<button type="button" class="message-image" data-msg-image="' + imageIndexRef.list.length + '" aria-label="View photo">' +
-      '<img src="' + escapeAttr(message.imageUrl) + '" alt="Photo" loading="lazy" />' +
+      '<img src="' + escapeAttr(message.imageUrl) + '" alt="Photo"' + sizeAttrs + ' loading="lazy" />' +
     '</button>';
     imageIndexRef.list.push({ url: message.imageUrl });
   }
@@ -482,80 +516,128 @@ var renderMessageBubble = function(message, mine, peerReadAtMs, imageIndexRef) {
   '</div>';
 };
 
-var renderMessagesThread = function() {
-  var titleEl = document.getElementById('messagesThreadTitle');
-  var subtitleEl = document.getElementById('messagesThreadSubtitle');
-  var listEl = document.getElementById('messagesThreadList');
-  var inputEl = document.getElementById('messagesComposeInput');
-  var sendBtn = document.getElementById('messagesSendBtn');
-  var photoBtn = document.getElementById('messagesPhotoBtn');
+// ─── Messages held for each chat ─────────────────────────────────────────────
+// The live listener only covers the newest page. Everything seen this session
+// is kept by id, so a message that slides out of that page stays on screen and
+// loading older ones can't repeat it.
+var openThread = function(conversationId) {
+  var threads = messagesState.threads;
+  if (!threads[conversationId]) {
+    threads[conversationId] = {
+      byId:         new Map(),
+      messages:     [],     // byId in order, oldest first
+      oldestDoc:    null,   // where "Load older messages" continues from
+      hasMore:      false,
+      loaded:       false,
+      loadingOlder: false,
+      failed:       false
+    };
+  }
+  return threads[conversationId];
+};
 
-  if (!titleEl || !subtitleEl || !listEl || !inputEl || !sendBtn) return;
+var activeThread = function() {
+  return messagesState.threads[messagesState.activeConversationId] || null;
+};
 
-  var peer = findMessageMember(messagesState.activePeerId);
+var toMessage = function(d) {
+  var data = d.data({ serverTimestamps: 'estimate' });
+  data.id = d.id;
+  data.pending = d.metadata.hasPendingWrites;
+  return data;
+};
 
-  var headerAvatar = document.getElementById('messagesThreadHeaderAvatar');
-  if (headerAvatar) {
-    if (peer) {
-      headerAvatar.textContent = getInitials(peer.name || peer.email || '?');
-      headerAvatar.style.display = 'flex';
-      headerAvatar.classList.toggle('online', isMemberOnline(peer));
-    } else {
-      headerAvatar.textContent = '';
-      headerAvatar.style.display = 'none';
-    }
+// Same order as the query, reversed. Messages still sending go last.
+var compareMessages = function(a, b) {
+  if (a.pending !== b.pending) return a.pending ? 1 : -1;
+  var x = a.createdAt || {};
+  var y = b.createdAt || {};
+  return (x.seconds || 0) - (y.seconds || 0) ||
+    (x.nanoseconds || 0) - (y.nanoseconds || 0) ||
+    (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+};
+
+var addMessages = function(thread, docs) {
+  docs.forEach(function(d) { thread.byId.set(d.id, toMessage(d)); });
+  thread.messages = Array.from(thread.byId.values()).sort(compareMessages);
+};
+
+// Newest page from the live listener.
+var applyLivePage = function(thread, snap) {
+  var sent = snap.docs.filter(function(d) { return !d.metadata.hasPendingWrites; });
+  var oldest = sent[sent.length - 1] || null;
+
+  // After a long time offline the new page may not reach back to what's held.
+  // Start again from it rather than hide the gap.
+  var joinsUp = sent.some(function(d) {
+    var held = thread.byId.get(d.id);
+    return held && !held.pending;
+  });
+  if (oldest && !joinsUp) {
+    thread.byId.clear();
+    thread.oldestDoc = null;
   }
 
+  // Newer messages push old ones out of the page; those stay. Anything else
+  // that leaves it is really gone, such as a message that failed to send.
+  snap.docChanges().forEach(function(change) {
+    if (change.type !== 'removed') return;
+    if (oldest && compareMessages(toMessage(change.doc), toMessage(oldest)) < 0) return;
+    thread.byId.delete(change.doc.id);
+  });
+
+  addMessages(thread, snap.docs);
+
+  if (oldest && (!thread.oldestDoc ||
+      compareMessages(toMessage(oldest), toMessage(thread.oldestDoc)) < 0)) {
+    thread.oldestDoc = oldest;
+    thread.hasMore = snap.size >= MESSAGE_PAGE;
+  }
+
+  // An empty answer while offline only means nothing is known yet.
+  if (!snap.empty || !snap.metadata.fromCache) thread.loaded = true;
+  thread.failed = false;
+};
+
+// ─── Thread rendering ─────────────────────────────────────────────────────────
+// Set when a chat is opened or a message is sent: the next render goes to the
+// newest message wherever the reader was.
+var showLatest = false;
+
+var threadNotice = function(title, text) {
+  return '<div class="empty-state"><div class="empty-state-title">' + escapeHTML(title) + '</div>' +
+    '<p class="empty-state-text">' + escapeHTML(text) + '</p></div>';
+};
+
+var threadStatus = function(text) {
+  return '<div class="messages-empty-state text-muted" role="status">' + escapeHTML(text) + '</div>';
+};
+
+// What the chat pane says when there are no messages to show, or '' if there are.
+var getThreadPlaceholder = function(peer, thread) {
+  var loading = threadStatus('Loading messages…');
   if (!peer) {
-    titleEl.textContent = 'Select a member';
-    renderThreadPresence();
-    listEl.innerHTML = '<div class="empty-state"><div class="empty-state-title">No conversation selected</div><p class="empty-state-text">Choose a member to start or continue a conversation.</p></div>';
-    inputEl.value = '';
-    inputEl.disabled = true;
-    sendBtn.disabled = true;
-    if (photoBtn) photoBtn.disabled = true;
-    return;
+    if (messagesState.membersStatus === 'loading') return loading;
+    if (messagesState.membersStatus === 'failed') return threadStatus('Failed to load members.');
+    return threadNotice('No conversation selected', 'Choose a member to start or continue a conversation.');
   }
+  if (thread && thread.messages.length > 0) return '';
+  if (thread && thread.failed) return threadStatus('Failed to load messages. Open the chat again to retry.');
+  if (thread && !thread.loaded) return loading;
+  if (!thread && messagesState.conversationsStatus === 'loading') return loading;
+  if (!thread && messagesState.conversationsStatus === 'failed') return threadStatus('Failed to load conversations.');
+  return threadNotice('No messages yet', 'Send the first message to start the conversation.');
+};
 
-  titleEl.textContent = peer.name || peer.email || 'Member';
-  renderThreadPresence();
-  ensurePeerPresence();
-  inputEl.disabled = false;
-  sendBtn.disabled = false;
-  if (photoBtn) photoBtn.disabled = false;
-
-  var activeConversation = messagesState.conversations.find(function(conversation) {
-    return conversation.id === messagesState.activeConversationId;
-  }) || null;
-  var peerReadAt = activeConversation && activeConversation.readBy
-    ? activeConversation.readBy[peer.uid]
-    : null;
-  var peerReadAtMs = getFirestoreTimeMs(peerReadAt);
-
-  var allMessages = messagesState.olderMessages.concat(messagesState.thread);
-
-  if (allMessages.length === 0) {
-    listEl.innerHTML = '<div class="empty-state"><div class="empty-state-title">No messages yet</div><p class="empty-state-text">Send the first message to start the conversation.</p></div>';
-    return;
-  }
-
-  var loadMoreHtml = messagesState.hasMoreMessages
-    ? '<div style="text-align:center;padding:8px 0;"><button class="btn btn-ghost" id="loadOlderMessagesBtn">' +
-      (messagesState.loadingOlder ? 'Loading...' : 'Load older messages') + '</button></div>'
+var buildThreadHTML = function(thread, peerReadAtMs, imageIndexRef) {
+  var html = thread.hasMore
+    ? '<div class="messages-load-older"><button type="button" class="btn btn-ghost" id="loadOlderMessagesBtn">' +
+      (thread.loadingOlder ? 'Loading...' : 'Load older messages') + '</button></div>'
     : '';
-
-  // Only yank the scroll to the bottom when the reader is already near
-  // it (or on first render); preserves position while reading history.
-  var nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 150 ||
-    listEl.scrollTop === 0;
-  var previousScrollTop = listEl.scrollTop;
-
-  var html = loadMoreHtml;
   var previousMessage = null;
   var previousDayKey = '';
-  var imageIndexRef = { list: [] };
 
-  allMessages.forEach(function(message) {
+  thread.messages.forEach(function(message) {
     var mine = message.authorId === (state.user && state.user.uid);
     var createdMs = getFirestoreTimeMs(message.createdAt);
 
@@ -574,7 +656,8 @@ var renderMessagesThread = function() {
       previousMessage.authorId === message.authorId &&
       (createdMs - getFirestoreTimeMs(previousMessage.createdAt)) <= 300000);
 
-    html += '<div class="message-bubble-row' + (mine ? ' mine' : '') + (isGrouped ? ' grouped' : '') + '">' +
+    html += '<div class="message-bubble-row' + (mine ? ' mine' : '') + (isGrouped ? ' grouped' : '') +
+        '" data-message-id="' + escapeAttr(message.id) + '">' +
       renderMessageBubble(message, mine, peerReadAtMs, imageIndexRef) +
     '</div>';
 
@@ -582,136 +665,191 @@ var renderMessagesThread = function() {
     previousDayKey = dayKey;
   });
 
-  listEl.innerHTML = html;
-
-  // Wire load older button
-  var olderBtn = document.getElementById('loadOlderMessagesBtn');
-  if (olderBtn) {
-    olderBtn.addEventListener('click', loadOlderMessages);
-  }
-
-  // Wire image lightbox
-  var threadImages = imageIndexRef.list;
-  listEl.querySelectorAll('[data-msg-image]').forEach(function(btn) {
-    btn.addEventListener('click', function() {
-      openImageLightbox(threadImages, parseInt(btn.getAttribute('data-msg-image'), 10) || 0);
-    });
-  });
-
-  // Only auto-scroll to bottom if not loading older messages and the
-  // reader was already at/near the bottom
-  if (!messagesState.loadingOlder && nearBottom) {
-    listEl.scrollTop = listEl.scrollHeight;
-  } else if (!messagesState.loadingOlder) {
-    listEl.scrollTop = previousScrollTop;
-  }
-
-  // Re-append the typing bubble if the rebuild wiped it mid-typing
-  syncTypingBubble();
+  return html;
 };
 
-var subscribeMessageThread = function(conversationId) {
+// The first message in view and where it sits, so a redraw can put it back.
+var getScrollAnchor = function(listEl) {
+  var top = listEl.getBoundingClientRect().top;
+  var row = Array.from(listEl.querySelectorAll('[data-message-id]')).find(function(el) {
+    return el.getBoundingClientRect().bottom > top;
+  });
+  return row ? { id: row.dataset.messageId, top: row.getBoundingClientRect().top } : null;
+};
+
+var restoreScrollAnchor = function(listEl, anchor) {
+  var row = anchor && Array.from(listEl.querySelectorAll('[data-message-id]')).find(function(el) {
+    return el.dataset.messageId === anchor.id;
+  });
+  if (row) listEl.scrollTop += row.getBoundingClientRect().top - anchor.top;
+};
+
+var isNearLatest = function(listEl) {
+  return listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 150;
+};
+
+var renderMessagesThread = function() {
+  var titleEl = document.getElementById('messagesThreadTitle');
+  var subtitleEl = document.getElementById('messagesThreadSubtitle');
+  var listEl = document.getElementById('messagesThreadList');
+  var inputEl = document.getElementById('messagesComposeInput');
+  var sendBtn = document.getElementById('messagesSendBtn');
+  var photoBtn = document.getElementById('messagesPhotoBtn');
+
+  if (!titleEl || !subtitleEl || !listEl || !inputEl || !sendBtn) return;
+
+  var peer = findMessageMember(messagesState.activePeerId);
+  var thread = activeThread();
+
+  var headerAvatar = document.getElementById('messagesThreadHeaderAvatar');
+  if (headerAvatar) {
+    if (peer) {
+      headerAvatar.textContent = getInitials(peer.name || peer.email || '?');
+      headerAvatar.style.display = 'flex';
+      headerAvatar.classList.toggle('online', isMemberOnline(peer));
+    } else {
+      headerAvatar.textContent = '';
+      headerAvatar.style.display = 'none';
+    }
+  }
+
+  titleEl.textContent = peer ? (peer.name || peer.email || 'Member') : 'Select a member';
+  renderThreadPresence();
+  if (peer) ensurePeerPresence();
+  else inputEl.value = '';
+  inputEl.disabled = !peer;
+  sendBtn.disabled = !peer;
+  if (photoBtn) photoBtn.disabled = !peer;
+
+  var placeholder = getThreadPlaceholder(peer, thread);
+  if (placeholder) {
+    setHTML(listEl, placeholder);
+    return;
+  }
+
+  var activeConversation = messagesState.conversations.find(function(conversation) {
+    return conversation.id === messagesState.activeConversationId;
+  }) || null;
+  var peerReadAt = activeConversation && activeConversation.readBy
+    ? activeConversation.readBy[peer.uid]
+    : null;
+  var imageIndexRef = { list: [] };
+  var html = buildThreadHTML(thread, getFirestoreTimeMs(peerReadAt), imageIndexRef);
+
+  // Follow new messages only for someone already reading the latest ones.
+  // Anyone further up keeps their place.
+  var toLatest = showLatest || isNearLatest(listEl);
+  var anchor = toLatest ? null : getScrollAnchor(listEl);
+  var olderBtnFocused = !!document.activeElement && document.activeElement.id === 'loadOlderMessagesBtn';
+
+  if (setHTML(listEl, html)) {
+    var olderBtn = document.getElementById('loadOlderMessagesBtn');
+    if (olderBtn) {
+      olderBtn.addEventListener('click', loadOlderMessages);
+      if (olderBtnFocused) olderBtn.focus({ preventScroll: true });
+    }
+
+    listEl.querySelectorAll('[data-msg-image]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        openImageLightbox(imageIndexRef.list, parseInt(btn.getAttribute('data-msg-image'), 10) || 0);
+      });
+    });
+
+    // Re-append the typing bubble the redraw wiped
+    syncTypingBubble();
+    restoreScrollAnchor(listEl, anchor);
+  }
+
+  if (toLatest) listEl.scrollTop = listEl.scrollHeight;
+  // Scrolling does nothing while the people list covers the chat on a phone.
+  if (listEl.clientHeight > 0) showLatest = false;
+};
+
+var closeThread = function() {
   if (messagesState.unsubscribeThread) {
     messagesState.unsubscribeThread();
     messagesState.unsubscribeThread = null;
   }
+  messagesState.activeConversationId = null;
+};
 
+var subscribeMessageThread = function(conversationId) {
+  if (messagesState.activeConversationId === conversationId && messagesState.unsubscribeThread) return;
+  closeThread();
   messagesState.activeConversationId = conversationId;
-  messagesState.thread = [];
-  messagesState.olderMessages = [];
-  messagesState.hasMoreMessages = false;
-  messagesState.loadingOlder = false;
-  messagesState.oldestDoc = null;
+  showLatest = true;
 
-  var MESSAGE_PAGE = 100;
-
+  var thread = openThread(conversationId);
   var q = query(
     collection(db, 'conversations', conversationId, 'messages'),
     orderBy('createdAt', 'desc'),
     limit(MESSAGE_PAGE)
   );
 
-  messagesState.unsubscribeThread = onSnapshot(q, function(snap) {
-    var thread = [];
-    snap.forEach(function(d) {
-      var data = d.data();
-      data.id = d.id;
-      thread.push(data);
-    });
-    messagesState.hasMoreMessages = thread.length >= MESSAGE_PAGE;
-    messagesState.oldestDoc = snap.docs.length > 0 ? snap.docs[snap.docs.length - 1] : null;
-    thread.reverse();
-    messagesState.thread = thread;
+  messagesState.unsubscribeThread = onSnapshot(q, { includeMetadataChanges: true }, function(snap) {
+    applyLivePage(thread, snap);
     renderMessagesThread();
     markConversationRead(conversationId);
   }, function(err) {
     logError('Failed to load thread', err);
-    var listEl = document.getElementById('messagesThreadList');
-    if (listEl) {
-      listEl.innerHTML = '<div class="messages-empty-state text-muted">Failed to load messages.</div>';
-    }
+    // Firestore has ended this listener. Clearing it lets the chat be reopened.
+    messagesState.unsubscribeThread = null;
+    thread.failed = true;
+    renderMessagesThread();
   });
 };
 
 var loadOlderMessages = function() {
-  if (messagesState.loadingOlder || !messagesState.hasMoreMessages || !messagesState.oldestDoc) return;
-  messagesState.loadingOlder = true;
+  var conversationId = messagesState.activeConversationId;
+  var thread = activeThread();
+  if (!thread || thread.loadingOlder || !thread.hasMore || !thread.oldestDoc) return;
+  var from = thread.oldestDoc;
+  thread.loadingOlder = true;
+  renderMessagesThread();
 
-  var convId = messagesState.activeConversationId;
-  var q = query(
-    collection(db, 'conversations', convId, 'messages'),
+  getDocsFromServer(query(
+    collection(db, 'conversations', conversationId, 'messages'),
     orderBy('createdAt', 'desc'),
-    startAfter(messagesState.oldestDoc),
-    limit(100)
-  );
-
-  getDocs(q).then(function(snap) {
-    var older = [];
-    snap.forEach(function(d) {
-      var data = d.data();
-      data.id = d.id;
-      older.push(data);
-    });
-
-    messagesState.hasMoreMessages = older.length >= 100;
-    if (snap.docs.length > 0) {
-      messagesState.oldestDoc = snap.docs[snap.docs.length - 1];
-    }
-
-    older.reverse();
-    messagesState.olderMessages = older.concat(messagesState.olderMessages);
-    renderMessagesThread();
+    startAfter(from),
+    limit(MESSAGE_PAGE)
+  )).then(function(snap) {
+    if (thread.oldestDoc !== from) return;   // applyLivePage started again meanwhile
+    addMessages(thread, snap.docs);
+    thread.hasMore = snap.size >= MESSAGE_PAGE;
+    if (!snap.empty) thread.oldestDoc = snap.docs[snap.size - 1];
   }).catch(function(err) {
     logError('Load older messages error', err);
     showToast('Failed to load older messages.', 'error');
   }).finally(function() {
-    messagesState.loadingOlder = false;
+    thread.loadingOlder = false;
+    if (messagesState.activeConversationId === conversationId) renderMessagesThread();
   });
+};
+
+var selectLatestConversation = function() {
+  if (messagesState.activePeerId || messagesState.conversations.length === 0) return;
+  messagesState.activePeerId = getConversationPeerId(messagesState.conversations[0]);
+};
+
+// Connects the selected person to their chat, if they have one yet.
+var syncActiveThread = function() {
+  var conversation = messagesState.activePeerId
+    ? findConversationForPeer(messagesState.activePeerId)
+    : null;
+  if (conversation) subscribeMessageThread(conversation.id);
+  else closeThread();
+
+  renderMessagesPeopleList();
+  syncMessagesLayout();
+  renderMessagesThread();
+  if (conversation) markConversationRead(conversation.id);
 };
 
 var openMessageThread = function(peerId) {
   messagesState.activePeerId = peerId;
+  showLatest = true;
   syncURLState();
-  var conversation = findConversationForPeer(peerId);
-
-  renderMessagesPeopleList();
-
-  if (!conversation) {
-    if (messagesState.unsubscribeThread) {
-      messagesState.unsubscribeThread();
-      messagesState.unsubscribeThread = null;
-    }
-    messagesState.activeConversationId = null;
-    messagesState.thread = [];
-    renderMessagesThread();
-    syncMessagesLayout();
-    return;
-  }
-
-  subscribeMessageThread(conversation.id);
-  markConversationRead(conversation.id);
-  renderMessagesThread();
-  syncMessagesLayout();
+  syncActiveThread();
 };
 
 var loadMessageMembers = function() {
@@ -730,33 +868,20 @@ var loadMessageMembers = function() {
 
     if (state.currentPage !== 'messages') return;
     messagesState.members = members;
-    // Home may open a thread after the conversation snapshot already arrived.
-    if (messagesState.activePeerId && findMessageMember(messagesState.activePeerId)) {
-      openMessageThread(messagesState.activePeerId);
-      return;
-    }
+    messagesState.membersStatus = 'ready';
 
-    if (messagesState.activePeerId && !findMessageMember(messagesState.activePeerId)) {
-      messagesState.activePeerId = null;
-      messagesState.activeConversationId = null;
-      messagesState.thread = [];
-    }
+    if (!findMessageMember(messagesState.activePeerId)) messagesState.activePeerId = null;
+    selectLatestConversation();
+    if (!messagesState.activePeerId && members.length > 0) messagesState.activePeerId = members[0].uid;
 
-    if (!messagesState.activePeerId && members.length > 0) {
-      var firstConversation = messagesState.conversations[0];
-      messagesState.activePeerId = firstConversation
-        ? getConversationPeerId(firstConversation)
-        : members[0].uid;
-    }
-
-    renderMessagesPeopleList();
-    renderMessagesThread();
+    syncActiveThread();
   }).catch(function(err) {
     logError('Failed to load message members', err);
-    var list = document.getElementById('messagesPeopleList');
-    if (list) {
-      list.innerHTML = '<div class="messages-empty-state text-muted">Failed to load members.</div>';
-    }
+    // The list from an earlier visit is still good.
+    if (messagesState.membersStatus === 'ready') return;
+    messagesState.membersStatus = 'failed';
+    renderMessagesPeopleList();
+    renderMessagesThread();
   });
 };
 
@@ -786,34 +911,20 @@ export const subscribeConversations = function() {
     });
 
     messagesState.conversations = conversations;
+    messagesState.conversationsStatus = 'ready';
     syncMessagesUnreadState();
 
-    if (state.currentPage === 'messages' && messagesState.activePeerId) {
-      var activeConversation = findConversationForPeer(messagesState.activePeerId);
-      if (activeConversation) {
-        if (messagesState.activeConversationId !== activeConversation.id) {
-          subscribeMessageThread(activeConversation.id);
-        }
-        markConversationRead(activeConversation.id);
-      } else {
-        messagesState.activeConversationId = null;
-        messagesState.thread = [];
-      }
-    } else if (state.currentPage === 'messages' && conversations.length > 0) {
-      messagesState.activePeerId = getConversationPeerId(conversations[0]);
-      subscribeMessageThread(conversations[0].id);
-    }
-
-    renderMessagesPeopleList();
-    if (state.currentPage === 'messages') {
-      renderMessagesThread();
-    }
+    if (state.currentPage !== 'messages') return;
+    selectLatestConversation();
+    syncActiveThread();
   }, function(err) {
     logError('Failed to load conversations', err);
+    messagesState.conversationsStatus = 'failed';
     var list = document.getElementById('messagesPeopleList');
     if (list) {
-      list.innerHTML = '<div class="messages-empty-state text-muted">Failed to load conversations.</div>';
+      setHTML(list, '<div class="messages-empty-state text-muted">Failed to load conversations.</div>');
     }
+    renderMessagesThread();
   });
 };
 
@@ -837,58 +948,40 @@ var sendTypingPing = function() {
   });
 };
 
-var clearTypingPing = function(conversationId) {
-  if (!state.user || !conversationId) return;
-  lastTypingWriteMs = 0;
-  var payload = {};
-  payload['typing.' + state.user.uid] = deleteField();
-  updateDoc(doc(db, 'conversations', conversationId), payload).catch(function() {});
+// A person's first message has to create the conversation before the rules let
+// anything be written inside it.
+var ensureConversation = function(conversationId, peerId) {
+  var ref = doc(db, 'conversations', conversationId);
+  return runTransaction(db, function(tx) {
+    return tx.get(ref).then(function(snap) {
+      if (snap.exists()) return;
+      tx.set(ref, {
+        members: [state.user.uid, peerId].sort(),
+        updatedAt: serverTimestamp()
+      });
+    });
+  });
 };
 
 // Shared send path for text and photo messages.
 // content: { body } and/or { imageUrl, imagePath, imageW, imageH }
-var sendMessage = function(content) {
-  if (!state.user || !messagesState.activePeerId) return Promise.resolve();
+// onQueued runs once the message is in the chat, marked as sending. The
+// promise settles when the server has accepted or refused it.
+var sendMessage = function(peerId, content, onQueued) {
+  if (!state.user || !peerId) return Promise.resolve();
 
-  var peer = findMessageMember(messagesState.activePeerId);
-  if (!peer) return Promise.resolve();
-
+  var user = state.user;
   var body = content.body || '';
-  var conversationId = getConversationId(state.user.uid, peer.uid);
-  var conversationRef = doc(db, 'conversations', conversationId);
+  var existing = findConversationForPeer(peerId);
+  var conversationId = existing ? existing.id : getConversationId(user.uid, peerId);
   var preview = content.imageUrl
     ? '📷 Photo'
     : (body.length > 120 ? body.slice(0, 117) + '...' : body);
-  var members = [state.user.uid, peer.uid].sort();
 
-  return runTransaction(db, function(tx) {
-    return tx.get(conversationRef).then(function(snap) {
-      var unreadCount = {};
-      var readBy = {};
-
-      if (snap.exists()) {
-        var data = snap.data() || {};
-        unreadCount = Object.assign({}, data.unreadCount || {});
-        readBy = Object.assign({}, data.readBy || {});
-      }
-
-      unreadCount[state.user.uid] = 0;
-      unreadCount[peer.uid] = (typeof unreadCount[peer.uid] === 'number' ? unreadCount[peer.uid] : 0) + 1;
-      readBy[state.user.uid] = Timestamp.now();
-
-      tx.set(conversationRef, {
-        members: members,
-        updatedAt: serverTimestamp(),
-        lastMessage: preview,
-        lastSenderId: state.user.uid,
-        unreadCount: unreadCount,
-        readBy: readBy
-      }, { merge: true });
-    });
-  }).then(function() {
+  var commit = function() {
     var messageDoc = {
-      authorId: state.user.uid,
-      authorName: state.user.displayName || state.user.email || 'Member',
+      authorId: user.uid,
+      authorName: user.displayName || user.email || 'Member',
       body: body,
       createdAt: serverTimestamp()
     };
@@ -898,68 +991,93 @@ var sendMessage = function(content) {
       messageDoc.imageW = content.imageW || 0;
       messageDoc.imageH = content.imageH || 0;
     }
-    return addDoc(collection(db, 'conversations', conversationId, 'messages'), messageDoc);
-  }).then(function() {
-    messagesState.activePeerId = peer.uid;
-    if (messagesState.activeConversationId !== conversationId) {
-      subscribeMessageThread(conversationId);
+
+    // One batch, so the preview and unread count can't change without the message.
+    var batch = writeBatch(db);
+    batch.set(doc(collection(db, 'conversations', conversationId, 'messages')), messageDoc);
+    batch.set(doc(db, 'conversations', conversationId), {
+      updatedAt: serverTimestamp(),
+      lastMessage: preview,
+      lastSenderId: user.uid,
+      unreadCount: { [user.uid]: 0, [peerId]: increment(1) },
+      readBy: { [user.uid]: serverTimestamp() },
+      typing: { [user.uid]: deleteField() }
+    }, { merge: true });
+    lastTypingWriteMs = 0;
+
+    if (messagesState.activePeerId === peerId) {
+      showLatest = true;
+      if (state.currentPage === 'messages') subscribeMessageThread(conversationId);
     }
-    markConversationRead(conversationId);
-    clearTypingPing(conversationId);
-    var actor = state.user.displayName || state.user.email || 'Member';
-    var notifText = content.imageUrl
+    var sent = batch.commit();
+    if (onQueued) onQueued();
+    return sent;
+  };
+
+  var ready = existing ? Promise.resolve() : ensureConversation(conversationId, peerId);
+  return ready.then(commit).then(function() {
+    var actor = user.displayName || user.email || 'Member';
+    writeNotification(peerId, 'message', content.imageUrl
       ? actor + ' sent you a photo'
-      : actor + ' sent you a message';
-    try {
-      writeNotification(peer.uid, 'message', notifText, {
-        page: 'messages',
-        params: { peer: state.user.uid }
-      });
-    } catch (err) {
-      logError('Notification write failed', err);
-    }
+      : actor + ' sent you a message', {
+      page: 'messages',
+      params: { peer: user.uid }
+    });
   });
 };
 
+// True while a first message is creating its conversation.
+var startingConversation = false;
+
 var handleSendMessage = function() {
   var input = document.getElementById('messagesComposeInput');
-  var sendBtn = document.getElementById('messagesSendBtn');
-  if (!input || !sendBtn) return;
+  var peerId = messagesState.activePeerId;
+  if (!input || !peerId || startingConversation) return;
 
-  var body = input.value.trim();
+  var text = input.value;
+  var body = text.trim();
   if (!body) return;
 
-  input.disabled = true;
-  sendBtn.disabled = true;
+  startingConversation = true;
+  input.readOnly = true;
+  var release = function() {
+    startingConversation = false;
+    input.readOnly = false;
+  };
 
-  sendMessage({ body: body }).then(function() {
+  sendMessage(peerId, { body: body }, function() {
+    release();
     input.value = '';
     input.style.height = 'auto';
+    input.focus();
   }).catch(function(err) {
     logError('Failed to send message', err);
-    showToast('Failed to send message. Check console for details.', 'error');
-  }).finally(function() {
-    input.disabled = false;
-    sendBtn.disabled = false;
-    input.focus();
+    release();
+    // Give the text back unless they've started another message or moved on.
+    var restore = input.isConnected && !input.value && messagesState.activePeerId === peerId;
+    if (restore) input.value = text;
+    showToast(restore
+      ? 'Message not sent. Your text is back in the box.'
+      : 'Message not sent: ' + (body.length > 60 ? body.slice(0, 57) + '...' : body), 'error');
   });
 };
 
 var handleSendPhoto = function(file) {
   var photoBtn = document.getElementById('messagesPhotoBtn');
-  var sendBtn = document.getElementById('messagesSendBtn');
-  if (!file) return;
+  // Whoever was open when the photo was picked gets it, even if another chat
+  // is open by the time it has uploaded.
+  var peerId = messagesState.activePeerId;
+  if (!file || !peerId) return;
   if (!file.type || file.type.indexOf('image/') !== 0) {
     showToast('Only image files can be sent.', 'error');
     return;
   }
 
   if (photoBtn) photoBtn.disabled = true;
-  if (sendBtn) sendBtn.disabled = true;
   showToast('Sending photo...', 'info');
 
   uploadChatImage(file, 'chat-images').then(function(img) {
-    return sendMessage({
+    return sendMessage(peerId, {
       imageUrl: img.url,
       imagePath: img.path,
       imageW: img.w,
@@ -972,7 +1090,6 @@ var handleSendPhoto = function(file) {
       : 'Failed to send photo. Try again.', 'error');
   }).finally(function() {
     if (photoBtn) photoBtn.disabled = false;
-    if (sendBtn) sendBtn.disabled = false;
   });
 };
 
@@ -1051,8 +1168,21 @@ export const initMessagesPage = function() {
     });
   }
 
-  renderMessagesPeopleList();
-  renderMessagesThread();
-  syncMessagesLayout();
+  // Keep the newest message in view when the compose box grows, the screen
+  // turns, or a photo with no saved size loads.
+  var threadList = document.getElementById('messagesThreadList');
+  if (threadList) {
+    var following = true;
+    var follow = function() {
+      if (following) threadList.scrollTop = threadList.scrollHeight;
+    };
+    threadList.addEventListener('scroll', function() { following = isNearLatest(threadList); });
+    threadList.addEventListener('load', follow, true);
+    new ResizeObserver(follow).observe(threadList);
+  }
+
+  startingConversation = false;
+  selectLatestConversation();
+  syncActiveThread();
   loadMessageMembers();
 };
