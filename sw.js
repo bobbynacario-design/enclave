@@ -177,6 +177,10 @@ self.addEventListener('fetch', event => {
   // Only handle GET requests
   if (request.method !== 'GET') return;
 
+  // The page is asking what the server has now (see index.html), so a cached
+  // copy won't do.
+  if (request.cache === 'no-store') return;
+
   const isNavigation = request.mode === 'navigate';
 
   if (isNavigation) {

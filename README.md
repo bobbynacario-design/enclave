@@ -166,6 +166,16 @@ conversation's preview and unread count. A refused message gives its text back.
 
 App only: push the static app. No functions, rules or indexes change.
 
+## Update prompts (v190)
+
+Members are told about every release that raises `ASSET_VERSION`, and about any change
+to `sw.js`. Enclave compares its own version with the one on the server when it opens,
+when someone comes back to it or reconnects, and every ten minutes while it is on
+screen. Refresh fetches the app's scripts again before reloading, because browsers may
+reuse them for ten minutes. Later hides the prompt until the next release or reload.
+
+App only: push the static app. No functions, rules or indexes change.
+
 ### Local checks
 
 Install the functions dependencies with `npm ci --prefix functions`.
@@ -184,13 +194,16 @@ node tests/push.cjs
 node tests/messages.cjs
 node tests/feed.cjs
 node tests/access.cjs
+node tests/update.cjs
 ```
 
-All seven can run at the same time. `push.cjs` needs Playwright and Chrome but no
-emulator. `messages.cjs`, `feed.cjs` and `access.cjs` need both. `access.cjs`
-covers opening Enclave on a dropped connection, without an invite and without
-permission. `feed.cjs` covers loading more posts while others arrive and go.
+All eight can run at the same time. `push.cjs` and `update.cjs` need Playwright and
+Chrome but no emulator, and use the real `sw.js`. `messages.cjs`, `feed.cjs` and
+`access.cjs` need both. `access.cjs` covers opening Enclave on a dropped connection,
+without an invite and without permission. `feed.cjs` covers loading more posts while
+others arrive and go. `update.cjs` covers releases that go out while Enclave is open.
 
 Omit `--browser` for the rules, digest and invitation checks alone. Browser checks
 use local SDK files, a simulated signed-in account and real emulator rules. They
-do not send invitations, deliver push messages or register the service worker.
+do not send invitations, and only `push.cjs` and `update.cjs` register the service
+worker.

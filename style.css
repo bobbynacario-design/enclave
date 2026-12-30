@@ -811,12 +811,16 @@ body {
 }
 
 /* ─── SW update banner ───────────────────────────────────────────────────── */
+/* At the top, clear of the phone menu and the message box. */
 #swUpdateBanner {
   display: none;
   position: fixed;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
+  top: calc(12px + env(safe-area-inset-top));
+  left: 0;
+  right: 0;
+  width: max-content;
+  max-width: calc(100% - 24px);
+  margin: 0 auto;
   z-index: 2000;
   align-items: center;
   gap: 12px;
@@ -827,7 +831,6 @@ body {
   box-shadow: 0 8px 24px rgba(0,0,0,0.3);
   font-size: 14px;
   color: var(--text);
-  white-space: nowrap;
 }
 #swUpdateBanner.is-visible {
   display: flex;
@@ -844,6 +847,15 @@ body {
 }
 #swUpdateBanner button:hover {
   background: var(--accent-hover);
+}
+#swUpdateBanner button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+#swUpdateBanner #swUpdateLater {
+  background: none;
+  color: var(--text-muted);
+  padding: 6px 4px;
 }
 
 .dialog-backdrop {

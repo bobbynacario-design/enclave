@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Enclave" />
   <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Mono:wght@400;500&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=189" />
+  <link rel="stylesheet" href="style.css?v=190" />
 </head>
 <body>
 
@@ -29,63 +29,119 @@
     var savedTheme = localStorage.getItem('enclave_theme');
     if (savedTheme === 'light') document.body.classList.add('light');
   </script>
-  <script type="module" src="app.js?v=189"></script>
-  <div id="swUpdateBanner">
-    <span>New version available</span>
-    <button id="swUpdateBtn">Refresh</button>
+  <script type="module" src="app.js?v=190"></script>
+  <div id="swUpdateBanner" role="status">
+    <span id="swUpdateText">New version available</span>
+    <button id="swUpdateBtn" type="button">Refresh</button>
+    <button id="swUpdateLater" type="button">Later</button>
   </div>
 
   <script>
-    if ('serviceWorker' in navigator) {
-      var _swReloading = false;
+    // Tells members about every release. Each one raises ASSET_VERSION, so the
+    // copy on the server is compared with the one this page is running. A new
+    // sw.js is offered as well.
+    (function() {
+      var VERSION_FILE = './src/util/constants.js';
+      var CHECK_EVERY = 10 * 60 * 1000;
+      var workers = navigator.serviceWorker;
+      var banner = document.getElementById('swUpdateBanner');
+      var text = document.getElementById('swUpdateText');
+      var refreshBtn = document.getElementById('swUpdateBtn');
+      var lastCheck = 0;
+      var offered = 0;       // newest release the member has been told about
+      var putOff = false;    // they chose Later
+      var reloading = false;
 
-      function _showSwUpdateBanner(waitingWorker) {
-        var banner = document.getElementById('swUpdateBanner');
-        if (!banner || banner._bound) return;
-        banner._bound = true;
+      function reload() {
+        if (reloading) return;
+        reloading = true;
+        window.location.reload();
+      }
+
+      function offer() {
+        if (putOff || refreshBtn.disabled) return;
+        text.textContent = 'New version available';
         banner.classList.add('is-visible');
-        document.getElementById('swUpdateBtn').addEventListener('click', function() {
-          if (waitingWorker) {
-            waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-          } else {
-            banner.classList.remove('is-visible');
-            if (!_swReloading) {
-              _swReloading = true;
-              window.location.reload();
-            }
-          }
+      }
+
+      function getLatest() {
+        return fetch(VERSION_FILE, { cache: 'no-store' }).then(function(res) {
+          if (!res.ok) throw new Error('Version check failed: ' + res.status);
+          return res.text();
+        }).then(function(source) {
+          return Number((/ASSET_VERSION = 'v(\d+)'/.exec(source) || [])[1]) || 0;
         });
       }
 
-      // Reload once the new SW takes control
-      navigator.serviceWorker.addEventListener('controllerchange', function() {
-        if (!_swReloading) {
-          _swReloading = true;
-          window.location.reload();
+      function check() {
+        if (document.visibilityState !== 'visible' || Date.now() - lastCheck < 60000) return;
+        lastCheck = Date.now();
+        if (workers) {
+          workers.getRegistration().then(function(reg) { return reg && reg.update(); }).catch(function() {});
         }
+        Promise.all([import(VERSION_FILE), getLatest()]).then(function(found) {
+          var latest = found[1];
+          if (latest <= Math.max(offered, Number(found[0].ASSET_VERSION.slice(1)))) return;
+          offered = latest;
+          putOff = false;
+          offer();
+        }).catch(function() { lastCheck = 0; });   // offline: try again next time
+      }
+
+      document.getElementById('swUpdateLater').addEventListener('click', function() {
+        putOff = true;
+        banner.classList.remove('is-visible');
       });
 
-      window.addEventListener('load', function() {
-        navigator.serviceWorker.register('./sw.js').then(function(reg) {
-          // A new SW may already be waiting if the page was opened after an update
-          if (reg.waiting && navigator.serviceWorker.controller) {
-            _showSwUpdateBanner(reg.waiting);
-          }
-
-          reg.addEventListener('updatefound', function() {
-            var newWorker = reg.installing;
-            if (!newWorker) return;
-            newWorker.addEventListener('statechange', function() {
-              if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
-                _showSwUpdateBanner(newWorker);
-              }
-            });
-          });
-        }).catch(function(err) {
-          console.error('[Enclave] Service worker registration failed:', err);
+      refreshBtn.addEventListener('click', function() {
+        refreshBtn.disabled = true;
+        text.textContent = 'Refreshing…';
+        getLatest().then(function() {
+          // Browsers may reuse a script for ten minutes without asking, which
+          // would mix the old release with the new one. Fetch them all first.
+          var base = new URL('./', window.location.href).href;
+          var scripts = new Set(performance.getEntriesByType('resource').map(function(entry) {
+            return entry.name;
+          }).filter(function(name) { return name.startsWith(base) && name.endsWith('.js'); }));
+          return Promise.all(Array.from(scripts, function(name) { return fetch(name, { cache: 'reload' }); }));
+        }).then(function() {
+          return workers && workers.getRegistration();
+        }).then(function(reg) {
+          var next = reg && (reg.waiting || reg.installing);
+          if (!next) return reload();
+          next.postMessage({ type: 'SKIP_WAITING' });   // the page reloads once it takes over
+          window.setTimeout(reload, 4000);
+        }).catch(function() {
+          text.textContent = "Couldn't refresh. Check your connection.";
+          refreshBtn.disabled = false;
         });
       });
-    }
+
+      window.addEventListener('load', check);
+      window.addEventListener('online', check);
+      document.addEventListener('visibilitychange', check);
+      window.setInterval(check, CHECK_EVERY);
+
+      if ('serviceWorker' in navigator) {
+        workers.addEventListener('controllerchange', reload);
+        window.addEventListener('load', function() {
+          workers.register('./sw.js').then(function(reg) {
+            // A new worker may already be waiting if the page was opened after an update
+            if (reg.waiting && workers.controller) offer();
+
+            reg.addEventListener('updatefound', function() {
+              var next = reg.installing;
+              if (!next) return;
+              next.addEventListener('statechange', function() {
+                if (next.state === 'installed' && workers.controller) offer();
+              });
+            });
+          }).catch(function(err) {
+            console.error('[Enclave] Service worker registration failed:', err);
+          });
+        });
+      }
+    })();
   </script>
 </body>
 </html>
